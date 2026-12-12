@@ -124,5 +124,18 @@
     return board(id, list.updatedAt, list.items);
   }
 
-  globalThis.InkFeeds = { sources, load };
+  // The three live boards have public hourly archives. Use these on cold starts only.
+  async function archive(hoursBack) {
+    if(![1,2,3].includes(hoursBack)) throw Error('未知归档时段')
+    const hour = new Date(Date.now()+(8-hoursBack)*3600000).toISOString()
+    const url=raw+'solarhell/hot-search-crawler/master/data/'+hour.slice(0,10)+'/'+hour.slice(11,13)+'.json'
+    const data=await read(url)
+    const out={}
+    for(const v of data.boards) {
+      if(!v.ok||!['weibo','xiaohongshu','douyin'].includes(v.platform)) continue
+      try {out[v.platform]=board(v.platform,v.fetched_at,v.items)} catch {}
+    }
+    return out
+  }
+  globalThis.InkFeeds = { sources, load, archive };
 })();

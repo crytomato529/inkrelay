@@ -16,6 +16,19 @@ function mockFetch(t, respond) {
   });
 }
 
+test('hourly seed archives use UTC+8 and isolate failed platforms', async t => {
+  const epoch=Date.parse('2026-12-12T16:05:00Z')
+  t.mock.method(Date,'now',()=>epoch)
+  mockFetch(t,url=>{
+    assert.equal(url,'https://raw.githubusercontent.com/solarhell/hot-search-crawler/master/data/2026-12-12/23.json')
+    return {boards:[live('weibo',[row],'2026-12-12T23:24:00+08:00'),live('douyin',[row],'invalid')]}
+  })
+  const data=await InkFeeds.archive(1)
+  assert.deepEqual(Object.keys(data),['weibo'])
+  assert.equal(data.weibo.items[0].rank,3)
+  await assert.rejects(InkFeeds.archive(0),/未知归档/)
+})
+
 test('one shared document, stable rank order, strict source URLs', async t => {
   const request = mockFetch(t, () => ({ boards: [
     live('weibo', [

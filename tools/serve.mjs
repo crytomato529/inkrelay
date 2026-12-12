@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 const files = new Map([
   ['index.html','text/html'], ['style.css','text/css'],
   ['app.js','text/javascript'], ['core.js','text/javascript'], ['feeds.js','text/javascript'],
+  ['trends.js','text/javascript'], ['export.js','text/javascript'], ['revisions.js','text/javascript'],
   ['mark.svg','image/svg+xml'], ['range.svg','image/svg+xml']
 ])
 const address = '127.0.0.1:8174'
