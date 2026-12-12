@@ -8,16 +8,24 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' chrome-extension:; style-src 'self'; img-src 'self' data:; connect-src 'self' https://solarhell.github.io https://raw.githubusercontent.com https://ibook000.github.io; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'">
 <title>拾讯 InkRelay · 热点雷达</title>
 <link rel="icon" href="./mark.svg">
-<link rel="stylesheet" href="./style.css?v=2">
-<script defer src="./feeds.js?v=2"></script>
-<script defer src="./core.js"></script>
-<script defer src="./trends.js?v=2"></script>
-<script defer src="./export.js?v=2"></script>
-<script defer src="./revisions.js?v=2"></script>
-<script defer src="./app.js?v=2"></script>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="stylesheet" href="./style.css?v=3">
+<link rel="stylesheet" href="./desk.css?v=3">
+<link rel="stylesheet" href="./cards.css?v=3">
+<script defer src="./feeds.js?v=3"></script>
+<script defer src="./core.js?v=3"></script>
+<script defer src="./trends.js?v=3"></script>
+<script defer src="./export.js?v=3"></script>
+<script defer src="./revisions.js?v=3"></script>
+<script defer src="./desk.js?v=3"></script>
+<script defer src="./cards.js?v=3"></script>
+<script defer src="./pwa.js?v=3"></script>
+<script defer src="./app.js?v=3"></script>
 </head>
 <body>
 <aside id="rail"></aside>
+<div id="dock" aria-label="快捷导航"></div>
 <button id="shade" aria-label="收起菜单" data-act="menu"></button>
 <main>
   <header id="toolbar"></header>

@@ -6,6 +6,9 @@
   const $$=s=>Array.from(document.querySelectorAll(s))
   const names={home:'热点雷达',saved:'选题夹',drafts:'稿件库',edit:'编辑稿件',send:'多平台分发'}
   const paths={
+    up:'m6 15 6-6 6 6',pin:'M12 20V5M6 11l6-6 6 6M5 3h14',
+    image:'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+    news:'M5 4h16v16H5a2 2 0 0 1-2-2V8h2m1-4v14m4-10h7m-7 4h7m-7 4h4',
     home:'M21 12a9 9 0 1 1-5-8M17 12a5 5 0 1 1-5-5M12 12l9-9M12 12v.01',
     saved:'M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z',
     drafts:'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
@@ -42,7 +45,7 @@
   const modal=$('#modal')
   let model=initial(),storageOK=true,blocked=false,lastSaved=null, timer,toastTimer,refreshing=false
   let page='home',query='',filter='',topic='',current='',version='',expanded=new Set(),busy=false
-  const boards={},loading=new Set(),failed={}
+  const boards={},loading=new Set(),verified=new Set(),failed={}
   let isFirst=true,unreadable=false,restoreBase
   function notice(message) {
     clearTimeout(toastTimer)
@@ -76,26 +79,113 @@
     if($('#savedState')) $('#savedState').textContent=storageOK?'已保存到本机':'保存失败，请导出'
     return storageOK
   }
-  const status=()=>storageOK?icon('lock',14)+'仅保存在本机':'⚠ 未保存，请备份'
+  const status=()=>storageOK?icon('lock',14)+offlineInfo():'⚠ 未保存，请备份'
   const draft=()=>model.drafts.find(d=>d.id===current)
   const topicFor=()=>model.topics.find(t=>t.id===topic)
   const inTopic=(v,t)=>t?matches(v.title,t.words):model.topics.some(a=>matches(v.title,a.words))
-  const all=()=>sources.flatMap(s=>(boards[s.id]?.items||[]).map(v=>({...v,source:s.id})))
+
+  const prefs=()=>InkDesk.cleanSettings(model.prefs,sources)
+  const enabled=()=>{
+    const p=prefs()
+    return p.order.filter(k=>!p.hidden.includes(k)).map(source)
+  }
+  function boardItems(s) {
+    const data=boards[s.id]
+    const stale=!verified.has(s.id)||!!failed[s.id]||Date.now()-Date.parse(data?.updatedAt)>48*3600000
+    return (data?.items||[]).map(v=>({...v,source:s.id,dateLabel:data.dateLabel,updatedAt:data.updatedAt,stale,
+      delta:stale?null:v.delta,isNew:!stale&&!!v.isNew}))
+  }
+  const all=()=>{
+    const muted=prefs().muted
+    return enabled().flatMap(boardItems).filter(v=>!matches(v.title,muted))
+  }
+  const excluded=s=>boardItems(s).filter(v=>!matches(v.title,prefs().muted)).length===0&&boards[s.id]?.items.length
+  function platformSettings(reset=false) {
+    const p=reset?InkDesk.cleanSettings({},sources):prefs()
+    openBox('定制热榜',`<p>勾选要看的平台。用箭头调整排列顺序，排在前面的会优先显示。</p>
+    <div id="sourceOrder">${p.order.map(k=>`<div class="order-row" data-source-id="${k}">
+      <label><input type="checkbox" ${p.hidden.includes(k)?'':'checked'}>${badge(k)}${source(k).name}</label>
+      <span class="spacer"></span>${small('firstBoard','pin','置顶'+source(k).name,k)}
+      ${small('upBoard','up','上移'+source(k).name,k)}${small('downBoard','down','下移'+source(k).name,k)}</div>`).join('')}</div>
+    <label class="mute-label">屏蔽词<textarea id="muted" placeholder="逗号或换行分隔，最多 100 个">${e(p.muted.join('，'))}</textarea></label>
+    <p>标题包含任一屏蔽词就会隐藏。收藏和已写稿件会保留。</p>`,
+    btn('resetBoards','恢复默认','','quiet')+btn('applyBoards','保存设置','check','primary'))
+  }
+  function orderBoards(act,key) {
+    const parent=$('#sourceOrder')
+    const node=parent.querySelector(`[data-source-id="${key}"]`)
+    if(act==='firstBoard')parent.prepend(node)
+    if(act==='upBoard')node.previousElementSibling?.before(node)
+    if(act==='downBoard')node.nextElementSibling?.after(node)
+    node.querySelector(`[data-act="${act}"]`).focus()
+  }
+  function applyBoards() {
+    const order=$$('.order-row').map(n=>n.dataset.sourceId)
+    const hidden=$$('.order-row').filter(n=>!n.querySelector('input').checked).map(n=>n.dataset.sourceId)
+    const muted=[...new Set($('#muted').value.split(/[,，、\n；;]/).map(v=>v.trim()).filter(Boolean))]
+    if(order.length===hidden.length)throw Error('至少保留一个热榜平台')
+    if(muted.length>100||muted.some(s=>s.length>50))throw Error('最多 100 个屏蔽词，每个不超过 50 字')
+    const reenable=prefs().hidden.some(k=>!hidden.includes(k))
+    model.prefs={order,hidden,muted}
+    if(hidden.includes(filter))filter=''
+    if(!persist())throw Error('当前设置未写入，请先导出数据')
+    modal.close()
+    document.body.classList.remove('menu')
+    sidebar()
+    if(page==='home')render()
+    if(reenable) {
+      if(refreshing)refreshQueued=true
+      else refresh()
+    }
+  }
+  let digestText='',refreshQueued=false
+  function digestBox(){
+    const rows=all()
+    if(!rows.length)return notice('没有可用热点，请检查网络或调整热榜设置')
+    const sections=InkDesk.digest(rows,model.topics,InkTrend.groups(rows))
+    const now=date(Date.now())
+    digestText=InkDesk.markdown(sections,now,sources)
+    openBox('热点简报',`<div class="brief-stamp">${now} 整理 · ${new Set(rows.map(a=>a.source)).size} 个平台 · ${rows.length} 条候选</div>
+      <p>已按关注和排名变化筛选。相近标题归为一组，点击标题核对各平台的原文。</p>
+      ${sections.map(s=>`<section class="digest-block"><h3>${e(s.name)} <small>${s.list.length}</small></h3>
+      ${s.list.map(items=>`<div class="digest-story">${items.map(v=>`<div>
+        <div class="digest-when">${source(v.source).name} · 第 ${v.rank} 名 ${v.delta>0?' ↑'+v.delta+' 位':''}　${v.stale?'缓存 ':''}${e(v.dateLabel)}</div>
+        ${anchor(v.url,v.title)}</div>`).join('')}</div>`).join('')}</section>`).join('')}`,
+    btn('copyDigest','复制简报','copy')+btn('saveDigest','下载 Markdown','download','primary'),true)
+  }
+  function offlineInfo(){
+    const p=globalThis.InkPWA
+    return !navigator.onLine?'当前离线':p?.ready?'离线可用':location.protocol==='file:'?'本地文件':'仅保存在本机'
+  }
+  async function pwaBox(){
+    const p=globalThis.InkPWA
+    if(p?.usable){
+      const result=await p.install()
+      if(result==='accepted')return notice('已接受安装，等待浏览器完成')
+      if(result==='dismissed')return
+    }
+    openBox('安装与离线使用',`<h3>${offlineInfo()}</h3>
+      <p>${location.protocol==='file:'?'当前使用本地文件，可直接离线写稿。安装应用请访问在线版。':p?.ready?'当前网址的程序文件已缓存。断网时仍可打开页面、读缓存热榜、写稿并制作图卡。':'首次加载请保持联网，等浏览器完成缓存。隐私模式或受限浏览器可能无法缓存。'}</p>
+      <p>电脑可在 Chrome 或 Edge 的菜单中选择安装应用。iPhone 可在 Safari 的分享菜单中选择「添加到主屏幕」。若浏览器不提供安装入口，可收藏当前网址。</p>
+      <p>离线时无法更新热榜或同步到平台。安装不会上传本机数据，跨浏览器或设备使用前请下载备份。</p>`,btn('backup','数据与备份','database')+btn('dismiss','知道了','','primary'))
+  }
   const matchesQuery=(...texts)=>!query||texts.some(t=>t&&t.toLowerCase().includes(query.toLowerCase()))
   function visible() {
     return all().filter(v=>(!filter||v.source===filter)&&(!topic||inTopic(v,topicFor()))&&matchesQuery(v.title,source(v.source).name))
   }
   function sidebar() {
+    dock()
     const items=all()
     $('#rail').innerHTML=`<a class="brand" href="#home"><img src="./mark.svg" alt="">拾讯 <span>InkRelay</span></a>
       <div class="rail-scroll">
       <div class="rail-head">工作台</div>
       <nav>${['home','saved','drafts','send'].map(k=>`<a href="#${k}${k==='send'&&current&&['edit','send'].includes(page)?'/'+current:''}" class="${(page==='edit'?'drafts':page)===k&&!topic?'on':''}">${icon(k,20)}${names[k]}${['saved','drafts'].includes(k)?`<b>${k==='saved'?model.bookmarks.length:model.drafts.length}</b>`:''}</a>`).join('')}</nav>
+      <div class="rail-utilities">${btn('digest','热点简报','news','quiet')}${btn('platforms','定制热榜','filter','quiet')}</div>
       <div class="rail-head watch">关注分组${small('topicAdd','plus','添加关注分组')}</div>
       ${model.topics.map((t,i)=>`<div class="topic ${topic===t.id?'on':''}">
       <button data-act="watch" data-key="${t.id}"><span class="tagdot d${i%5}"></span><span>${e(t.name)}</span><b>${items.filter(v=>inTopic(v,t)).length}</b></button>${small('topicEdit','edit','编辑'+t.name,t.id)}</div>`).join('')}
       ${!model.topics.length?btn('topicAdd','添加关键词','plus','quiet'):''}</div>
-      <div class="rail-foot">${btn('guide','使用指南','help','quiet')}${btn('backup','数据与备份','database','quiet')}
+      <div class="rail-foot">${btn('install','安装与离线','download','quiet')}${btn('guide','使用指南','help','quiet')}${btn('backup','数据与备份','database','quiet')}
       <div id="local">${status()}</div></div>`
   }
   function toolbar(){
@@ -103,12 +193,13 @@
     $('#toolbar').innerHTML=`${small('menu','menu','打开菜单','','hamburger')}
       ${find?`<label class="search">${icon('search',20)}<input type="search" autocomplete="off" value="${e(query)}" id="search" aria-label="搜索" placeholder="${page==='home'?'搜索热点或平台':page==='saved'?'搜索选题或备注':'搜索标题或正文'}"><kbd>/</kbd></label>`:`<div class="crumb"><a href="#drafts">稿件库</a>${icon('right',15)}${names[page]}</div>`}
       <div class="spacer"></div>
+      ${page==='home'?btn('digest','热点简报','news','digest-button'):''}
       ${page==='home'?`<button data-act="interval" class="quiet cycle" title="设置刷新频率">${icon('clock',16)}${model.interval?model.interval+' 分钟刷新':'手动刷新'}${icon('down',13)}</button>${small('reload','refresh','刷新全部热榜','',refreshing?'spinning':'')}<i class="divider"></i>`:''}
       ${btn('new','新建稿件','plus','primary write')}`
   }
   function badge(k) {
-    const symbol={weibo:'微',xiaohongshu:'小红书',douyin:'♪',zhihu:'知',bilibili:'▣',baidu:'百',github:'</>'}
-    return `<span class="badge ${k}" aria-hidden="true">${symbol[k]||dest(k)?.short}</span>`
+    const symbol={weibo:'微',xiaohongshu:'小红书',douyin:'♪',zhihu:'知',bilibili:'▣',baidu:'百',github:'</>',toutiao:'头',sspai:'派','36kr':'氪',v2ex:'V₂',juejin:'掘'}
+    return `<span class="badge ${k}" aria-hidden="true">${e(symbol[k]||dest(k)?.short)}</span>`
   }
   function empty(title,sub,actions='',type='search') {
     return `<div class="empty">${icon(type,34)}<h3>${e(title)}</h3><p>${e(sub)}</p>${actions}</div>`
@@ -117,7 +208,7 @@
     const now=new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'long',day:'numeric',weekday:'long'}).replace('星期',' · 星期')
     const total=all().length
     return `<section class="hero"><div class="date">${icon('cal',15)}${now}</div><h1>${e(topicFor()?.name||names.home)}</h1>
-      <div class="meta">${refreshing&&!total?'正在获取公开榜单…':topic?`<strong>${visible().length}</strong> 条匹配${topicFor()?btn('topicEdit','编辑关键词','edit','text',topic):btn('topicAdd','添加分组','plus','text')}`:`已收录 <strong>${Object.keys(boards).length}</strong> 个平台的 <strong>${total}</strong> 条热点`}</div></section>`
+      <div class="meta">${refreshing&&!total?'正在获取公开榜单…':topic?`<strong>${visible().length}</strong> 条匹配${topicFor()?btn('topicEdit','编辑关键词','edit','text',topic):btn('topicAdd','添加分组','plus','text')}`:`已收录 <strong>${enabled().filter(s=>boards[s.id]).length}</strong> 个平台的 <strong>${total}</strong> 条热点`}</div></section>`
   }
   const codeFor=v=>v.source+':'+v.rank
   const isSaved=v=>model.bookmarks.some(b=>b.url===v.url)
@@ -165,7 +256,7 @@
     detailItem=v
     const data=boards[v.source]
     const peers=InkTrend.groups(all()).find(g=>g.items.some(x=>x.url===v.url))?.items.filter(x=>x.source!==v.source)||[]
-    const comparison=data.comparedAt&&(v.isNew||v.delta!=null)?`与 ${date(data.comparedAt)} 相比，${v.isNew?'此前未上榜':v.delta?'排名'+(v.delta>0?'上升':'下降')+Math.abs(v.delta)+' 位':'排名不变'}`:'暂无上一期可比记录'
+    const comparison=v.stale?'当前展示的是缓存记录':data.comparedAt&&(v.isNew||v.delta!=null)?`与 ${date(data.comparedAt)} 相比，${v.isNew?'此前未上榜':v.delta?'排名'+(v.delta>0?'上升':'下降')+Math.abs(v.delta)+' 位':'排名不变'}`:'暂无上一期可比记录'
     openBox('热点详情',`<div class="detail-meta">${badge(v.source)} ${source(v.source).name} · 第 ${v.rank} 名 ${v.heat?' · '+e(v.heat):''}</div>
     <h2 class="detail-title">${e(v.title)}</h2>
     <p>${e(data.dateLabel)} ${anchor(v.url,'打开来源')}</p>
@@ -183,7 +274,7 @@
       ${small('one','refresh','刷新'+s.name,s.id,pending?'spinning':'')}</div>
       ${items.length?`<div class="stories">${items.slice(0,open?undefined:8).map(v=>row(v)).join('')}</div>
       ${items.length>8&&!filter&&!topic&&!query?`<button class="expand ${open?'up':''}" data-act="expand" data-key="${s.id}">${open?'收起榜单':'查看全部 '+items.length+' 条'}${icon('down',15)}</button>`:''}`:
-      pending?'<div class="skeleton" aria-label="正在加载"></div>':empty('暂时无法更新',issue||'网络不可用',btn('one','重试','refresh','',s.id),'refresh')}</section>`
+      excluded(s)?empty('已按屏蔽词过滤','可以修改热榜设置。',btn('platforms','定制热榜'),'filter'):pending?'<div class="skeleton" aria-label="正在加载"></div>':empty('暂时无法更新',issue||'网络不可用',btn('one','重试','refresh','',s.id),'refresh')}</section>`
   }
 
   function cross(groups) {
@@ -196,7 +287,7 @@
     const groups=InkTrend.groups(raw)
     const items=lens==='rise'?rises:lens==='new'?newly:raw
     const special=lens!=='all',list=special||model.mode==='list'||!!filter
-    const selected=sources.filter(s=>!filter||filter===s.id)
+    const selected=enabled().filter(s=>!filter||filter===s.id)
     const focus=!!topic||!!filter||!!query
     const failures=selected.filter(s=>failed[s.id])
     const choices=[['all','全部热点'],['rise','上升榜',rises.length],['new','新上榜',newly.length],['cross','跨平台',groups.length],['following','我的关注']]
@@ -204,7 +295,8 @@
       <div class="controls">
         <div class="tabs">${choices.map(([key,name,n])=>`<button data-act="${key==='new'?'newTrend':key}" class="${key===(topic?'following':lens)?'active':''}">${name}${n?`<span>${n}</span>`:''}</button>`).join('')}</div>
         <div class="spacer"></div>
-        ${lens==='cross'?'':`<label class="pick">${icon('filter',16)}<select id="source" aria-label="筛选平台"><option value="">全部平台</option>${sources.map(s=>`<option value="${s.id}" ${filter===s.id?'selected':''}>${s.name}</option>`).join('')}</select>${icon('down',13)}</label>`}
+        ${lens==='cross'?'':`<label class="pick"><select id="source" aria-label="筛选平台"><option value="">全部平台</option>${enabled().map(s=>`<option value="${s.id}" ${filter===s.id?'selected':''}>${s.name}</option>`).join('')}</select>${icon('down',13)}</label>`}
+        ${small('platforms','filter','定制热榜与屏蔽词','','tune')}
         ${special?'':`<div class="mode">${small('view','cards','看板视图','cards',!list?'active':'')}${small('view','list','列表视图','list',list?'active':'')}</div>`}
       </div>
       ${failures.length&&(list||focus)?`<p class="alert">${failures.map(s=>s.name+(boards[s.id]?'（缓存 '+e(boards[s.id].dateLabel)+'）':'')).join('、')} 暂未更新 ${btn('reload','重试','refresh','text')}</p>`:''}
@@ -270,15 +362,64 @@
       const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range)
     }
   }
-  function editor(d) {
-    return `<div class="heading"><div class="actions">${btn('library','稿件库','back','quiet')}<small id="savedState">${storageOK?'已保存到本机':'保存失败，请导出'}</small></div>
-      <div class="actions">${small('history','clock','版本历史')}${small('copyRich','copy','复制带排版的正文')}${small('exportText','download','下载原稿')}${btn('preview','预览','eye')}${btn('toSend','去分发','send','primary',d.id)}</div></div>
-      <div class="panel paper">
+
+  let sidePreview=false
+  const stageName={pending:'未记录',reported:'扩展已回执',failed:'同步失败',unknown:'结果未知',saved:'已存草稿',published:'自行标记已发布',changed:'记录后有修改'}
+  function stagePanel(d) {
+    const active=InkDesk.stage(d,version)
+    const stamp=d.receipts?.[version]?.at
+    return `<div class="stage-line"><span>分发记录</span><b>${stageName[active]}</b>${stamp?`<small>${date(stamp)}</small>`:''}
+    <span class="spacer"></span>${btn('logState','手动记录','edit','text')}</div>`
+  }
+  function manualState(d){
+    const v=d.overrides[version]||d
+    openBox('记录分发进度',`<p>${dest(version).name} · ${e(v.title||'未命名稿件')}</p>
+      <p>用于核对自己的操作。这里不会向平台提交内容。</p>
+      ${[['saved','我已存入草稿箱'],['published','我已在后台发布'],['pending','清除本版本的记录']].map(([a,name])=>btn('setState',name,InkDesk.stage(d,version)===a?'check':'','choice',a)).join('')}`)
+  }
+  function editionStats(v) {
+    const words=count(v.body)
+    return words+' 字 · 约 '+Math.max(1,Math.ceil(words/400))+' 分钟读完'
+  }
+  function editorView(d) {
+    return `<aside class="panel live-paper" ${sidePreview?'':'hidden'}><div class="line"><strong>排版预览</strong>${small('togglePreview','close','关闭预览')}</div><article class="preview"><h2>${e(d.title||'未命名稿件')}</h2>${articleHTML(d.body)||'<p>输入正文后在这里看效果。</p>'}</article></aside>`
+  }
+  function editTools(){
+    return `<div class="edit-tools">
+      <button data-act="format" data-key="heading" title="小标题">H2</button>
+      <button data-act="format" data-key="bold" title="加粗（Ctrl+B）"><strong>B</strong></button>
+      ${small('format','list','项目符号','list')}
+      <i class="divider"></i>${btn('cards','制作图卡','image','quiet')}
+      <div class="spacer"></div>${small('history','clock','版本历史')}${small('copyRich','copy','复制带排版的正文')}${small('exportText','download','下载原稿')}
+    </div>`
+  }
+  function formatBody(style) {
+    const area=$('#body')
+    const pos=area.scrollTop
+    const out=InkDesk.format(area.value,area.selectionStart,area.selectionEnd,style)
+    if(out.text.length>area.maxLength)return notice('正文已达到可编辑长度上限')
+    area.focus()
+    area.value=out.text
+    area.setSelectionRange(out.start,out.end)
+    area.scrollTop=pos
+    area.dispatchEvent(new Event('input',{bubbles:true}))
+  }
+  function editBox(d) {
+    return `<div class="heading editor-heading"><div class="actions">${btn('library','稿件库','back','quiet')}<small id="savedState">${storageOK?'已保存到本机':'保存失败，请导出'}</small></div>
+      <div class="actions">${btn('togglePreview',sidePreview?'关闭双栏':'双栏预览','panel','split')}${btn('preview','预览','eye')}${btn('toSend','去分发','send','primary',d.id)}</div></div>
+      <div class="workspace ${sidePreview?'split-on':''}"><div class="panel paper">
       ${d.source?`<div class="reference">选题参考 · ${anchor(d.source.url,d.source.title)}${d.source.note?`<p>${e(d.source.note)}</p>`:''}</div>`:''}
       <input aria-label="标题" id="title" maxlength="2000" value="${e(d.title)}" placeholder="输入文章标题">
+      ${editTools()}
       <textarea aria-label="正文" id="body" maxlength="250000" placeholder="写下你的想法，或粘贴已有的文章…">${e(d.body)}</textarea>
-      <div class="summary"><span id="words">${count(d.body)} 字</span>支持空行分段、## 小标题和 **加粗**</div>
-      </div>`
+      <div class="summary"><span id="words">${editionStats(d)}</span><small>Ctrl + S 存版本</small></div>
+      </div>${editorView(d)}</div>`
+  }
+  function dock(){
+    $('#dock').innerHTML=['home','saved','drafts','send'].map(k=>{
+      const target=k==='send'&&current&&['edit','send'].includes(page)?'send/'+current:k
+      return `<a href="#${target}" class="${(page==='edit'?'drafts':page)===k?'on':''}">${icon(k,20)}${({home:'热榜',saved:'选题夹',drafts:'稿件',send:'分发'})[k]}</a>`
+    }).join('')
   }
   function channel(d){
     const p=dest(version),v=d.overrides[version]||d
@@ -287,7 +428,7 @@
       <div class="sendGrid">
         <section class="panel channels"><div class="line"><h3>选择平台</h3><div class="spacer"></div>${btn('selectAll',d.selected.length===destinations.length?'清空选择':'全选','','text')}</div><p>勾选要导出的版本，点击平台名可单独编辑。</p>
         ${destinations.map(t=>`<div class="platform ${t===p?'chosen':''}"><input type="checkbox" data-target="${t.id}" aria-label="选择${t.name}" ${d.selected.includes(t.id)?'checked':''}>
-        <button data-act="version" data-key="${t.id}">${badge(t.id)}<span>${t.name}<small>${t.sync?'支持扩展存草稿':'手动粘贴'}</small></span>${icon('right',15)}</button></div>`).join('')}
+        <button data-act="version" data-key="${t.id}">${badge(t.id)}<span>${t.name}<small>${InkDesk.stage(d,t.id)==='pending'?(t.sync?'支持扩展存草稿':'手动粘贴'):stageName[InkDesk.stage(d,t.id)]}</small></span>${icon('right',15)}</button></div>`).join('')}
         <hr>${btn('connect','同步草稿','send','primary')}${btn('zip','打包下载 ZIP','download')}${btn('bundle','导出 JSON','download','quiet')}
         <p>同步需要 Wechatsync 扩展，仅限公众号、知乎。发送前需确认账号。</p>
         </section>
@@ -297,15 +438,16 @@
         <label>标题 <small id="limit">${[...v.title].length}${p.cap?' / '+p.cap:''} 字</small><input id="title" maxlength="2000" value="${e(v.title)}" placeholder="平台标题"></label>
         <label>正文<textarea id="body" maxlength="250000" placeholder="粘贴或输入正文">${e(v.body)}</textarea></label>
         <div class="summary"><span id="words">${count(v.body)} 字</span><span class="warning" id="check">${e(problemMsg)}</span></div>
-        <div class="actions wrap">${btn('copyTitle','复制标题','copy')}${btn('copyRich','复制排版','copy')}${btn('copyBody','纯文字','','quiet')}${btn('preview','预览','eye','quiet')}${anchor(p.url,'打开创作后台','button primary')}</div>
-        <p>这里只处理文字，配图与封面请在创作后台补充。复制正文后按平台要求检查排版。</p></section>
+        <div class="progress-record">${stagePanel(d)}</div>
+        <div class="actions wrap">${btn('cards','制作图卡','image')}${btn('copyTitle','复制标题','copy')}${btn('copyRich','复制排版','copy')}${btn('copyBody','纯文字','','quiet')}${btn('preview','预览','eye','quiet')}${anchor(p.url,'打开创作后台','button primary')}</div>
+        <p>草稿同步只发文字，图卡请下载后在平台后台添加。</p></section>
       </div>`
   }
   function render() {
     const d=draft()
     $('#page').innerHTML=page==='home'?home():page==='saved'||page==='drafts'?library(page==='saved'):!d?
       empty('请先创建稿件','有了原稿，就可以分别准备五个平台的版本。',btn('new','新建稿件','plus','primary'),'drafts'):
-      page==='edit'?editor(d):channel(d)
+      page==='edit'?editBox(d):channel(d)
   }
   function full() {
     sidebar()
@@ -341,20 +483,24 @@
   async function refresh(key) {
     if(refreshing) return
     refreshing=true
-    const targets=key?[source(key)]:sources
+    const targets=key?[source(key)]:enabled()
     const cold=targets.filter(s=>archiveIds.includes(s.id)&&(!boards[s.id]?.comparedAt||Date.now()-Date.parse(boards[s.id].updatedAt)>48*3600000))
-    const archived=isFirst&&cold.length?Promise.all([3,2,1].map(n=>InkFeeds.archive(n).catch(()=>({})))):null
-    targets.forEach(s=>{loading.add(s.id);delete failed[s.id]})
+    const archived=navigator.onLine&&isFirst&&cold.length?Promise.all([3,2,1].map(n=>InkFeeds.archive(n).catch(()=>({})))):null
+    targets.forEach(s=>{loading.add(s.id);verified.delete(s.id);delete failed[s.id]})
     if(page==='home') {$('#toolbar [data-act=reload]').classList.add('spinning');render()}
     const hits=[]
     let frame=0
     await Promise.all(targets.map(async s=>{
       try {
+        if(!navigator.onLine)throw Error('网络已断开，重新联网后可更新')
         const data=await InkFeeds.load(s.id)
+        if(!navigator.onLine)throw Error('网络已断开，重新联网后可更新')
         const old=boards[s.id]
+        if(old&&Date.parse(data.updatedAt)<Date.parse(old.updatedAt)) throw Error('上游数据早于本地记录')
         boards[s.id]=InkTrend.next(old,data)
+        verified.add(s.id)
         if(old&&Date.parse(data.updatedAt)>Date.parse(old.updatedAt))
-          for(const a of boards[s.id].items) if(a.isNew&&inTopic(a))hits.push(a.title)
+          for(const a of boards[s.id].items) if(a.isNew&&inTopic(a)&&!matches(a.title,prefs().muted)&&!prefs().hidden.includes(s.id))hits.push(a.title)
       } catch (err) {failed[s.id]=err.name==='AbortError'?'加载超时，请稍后刷新。':err.message==='Failed to fetch'?'暂时连不上数据源，请检查网络。':err.message}
       finally{
         loading.delete(s.id)
@@ -381,6 +527,7 @@
     if(hits.length) notice(`新增 ${hits.length} 条关注热点 · ${hits[0]}`)
     else if(!isFirst) notice(targets.some(s=>failed[s.id])?'部分热榜未更新，请查看来源状态':'热榜检查完成')
     isFirst=false
+    if(refreshQueued){refreshQueued=false;refresh()}
   }
   function openBox(title,contents,actions='',wide=false) {
     modal.className=wide?'large':''
@@ -388,12 +535,13 @@
       <div class="content">${contents}</div>${actions?`<div class="actions modal-foot">${actions}</div>`:''}`
     if(!modal.open) modal.showModal()
     modal.scrollTop=0
-    modal.querySelector('input:not([type=checkbox]),textarea')?.focus()
+    if(!modal.querySelector('#sourceOrder'))modal.querySelector('input:not([type=checkbox]),textarea')?.focus()
   }
   function confirmBox(title,desc,ok,action,key='',danger=false) {
     openBox(title,`<p>${e(desc)}</p>`,btn('dismiss','取消')+btn(action,ok,'',danger?'danger':'primary',key))
   }
   function addDraft(title='',body='',v=null){
+    if(model.drafts.length>=5000)throw Error('已达 5000 篇稿件，请备份并整理后再添加')
     const d={id:id(),at:Date.now(),source:v?subject(v):null,title,body,overrides:{},selected:['weixin','zhihu']}
     model.drafts.unshift(d)
     persist()
@@ -425,7 +573,7 @@
     <h3>04　保管本机数据</h3><p>使用可信的个人浏览器，定期下载备份。稿件没有云端副本。${anchor('https://github.com/crytomato529/inkrelay','查看代码与使用说明')}</p>`,btn('sources','数据来源')+btn('backup','数据与备份','database','primary'))
   }
   function credits(){
-    const links=[['微博 / 小红书 / 抖音','solarhell/hot-search-crawler'],['B站 / 微博与抖音备用','Atikou/NewsLive'],['知乎','coderyjc/zhihu-hot-hub'],['百度','chenyuhang77m-eng/top-rank-tracker'],['GitHub','hanishrao/trending-collection']]
+    const links=[['微博 / 小红书 / 抖音','solarhell/hot-search-crawler'],['B站 / 微博与抖音备用','Atikou/NewsLive'],['知乎','coderyjc/zhihu-hot-hub'],['百度','chenyuhang77m-eng/top-rank-tracker'],['GitHub','hanishrao/trending-collection'],['今日头条 / 36氪 / 少数派 / 掘金 / V2EX / 知乎 / B站 / 百度','xhjxhjcn/hot']]
     openBox('公开榜单来源',`<p>读取第三方公开快照并保留原排名。榜单有延迟，时间按北京时间展示，GitHub 日榜按 UTC。热度指标只适合同平台参考。</p>
       ${links.map(([name,repo])=>`<p>${name}<br>${anchor('https://github.com/'+repo,repo)}</p>`).join('')}<p>刷新失败时保留上次成功的数据并标注缓存。榜单不含站内完整搜索、评论或私人账号数据。</p>`)
   }
@@ -463,12 +611,14 @@
     const jobs=pkg.targets.map(t=>({t,account:accounts.find(a=>a.type===t.id)}))
     const missing=jobs.filter(j=>!j.account)
     if(missing.length) return openBox('需要登录目标平台',`<p>未检测到 ${missing.map(j=>dest(j.t.id).name).join('、')} 的登录状态。请在同一浏览器登录后重试。本次未提交。</p>`,btn('dismiss','知道了'))
-    pending={jobs,api}
-    openBox('确认文字草稿',jobs.map(({account,t})=>`<h3>${dest(t.id).name} · ${e(account.title||'请在平台核实账号')}</h3><p>${e(t.title)} · ${count(t.body)} 字</p>`).join('')+'<p>请核对账号与各版本内容。确认后会通过扩展分别发送文字到草稿箱，重复操作可能创建多份草稿。</p>',btn('dismiss','取消')+btn('submit','确认存草稿','send','primary'))
+    const repeat=jobs.filter(j=>d.receipts?.[j.t.id])
+    pending={jobs,api,d,repeat}
+    openBox('确认文字草稿',jobs.map(({account,t})=>`<h3>${dest(t.id).name} · ${e(account.title||'请在平台核实账号')}</h3><p>${e(t.title)} · ${count(t.body)} 字</p>`).join('')+(repeat.length?`<label class="repeat-warning"><input type="checkbox" id="repeatOK"> ${repeat.map(j=>dest(j.t.id).name).join('、')} 有过分发记录。请核对后台和当前版本，再勾选确认继续。</label>`:'')+'<p>请核对账号与各版本内容。确认后会通过扩展分别发送文字到草稿箱，重复操作可能创建多份草稿。</p>',btn('dismiss','取消')+btn('submit','确认存草稿','send','primary'))
   }
   async function runSync(){
     if(!pending||busy) return
-    const {jobs,api}=pending
+    const {jobs,api,d,repeat}=pending
+    if(repeat.length&&!$('#repeatOK')?.checked)throw Error('请先核实草稿箱，勾选确认后再发送')
     pending=null
     busy=true
     const labels={waiting:'等待',running:'发送中',done:'扩展报告已保存',failed:'扩展报告失败',unknown:'结果未知',skip:'未提交'}
@@ -479,12 +629,16 @@
     try {
       for(const job of jobs) {
         job.state='running';update()
+        InkDesk.mark(d,job.t.id,'unknown')
+        if(!persist()){job.state='skip';break}
         job.state=await submit(api,job.account,job.t)
-        if(job.state!=='done') break
+        InkDesk.mark(d,job.t.id,job.state==='done'?'reported':job.state)
+        if(!persist()||job.state!=='done') break
         await new Promise(done=>setTimeout(done,700))
       }
     } finally {
       busy=false
+      if(page==='send'&&draft()===d)render()
       jobs.forEach(j=>{if(!j.state)j.state='skip';if(j.state==='running')j.state='unknown'})
       update()
     }
@@ -494,10 +648,39 @@
     const story=()=>all().find(v=>codeFor(v)===key)
     const picked=()=>model.bookmarks.find(v=>v.url===key)
     switch(act) {
+      case 'platforms':platformSettings();break
+      case 'resetBoards':platformSettings(true);break
+      case 'upBoard':case 'downBoard':case 'firstBoard':orderBoards(act,key);break
+      case 'applyBoards':applyBoards();break
+      case 'install':await pwaBox();break
+      case 'digest':digestBox();break
+      case 'saveDigest':download('inkrelay-digest-'+Date.now()+'.md',digestText,'text/markdown;charset=utf-8');break
+      case 'copyDigest':
+        try {await navigator.clipboard.writeText(digestText);modal.close();notice('已复制简报和来源链接')}
+        catch {openBox('请手动复制',`<textarea readonly>${e(digestText)}</textarea>`);modal.querySelector('textarea').select()}
+        break
+      case 'cards':
+        checkpoint(d,true)
+        InkCards.open(page==='edit'?d:d.overrides[version]||d)
+        break
+      case 'togglePreview':
+        sidePreview=!sidePreview
+        $('.workspace').classList.toggle('split-on',sidePreview)
+        $('.live-paper').hidden=!sidePreview
+        $('.live-paper .preview').innerHTML='<h2>'+e(d.title||'未命名稿件')+'</h2>'+articleHTML(d.body)
+        $('.split').innerHTML=icon('panel')+(sidePreview?'关闭双栏':'双栏预览')
+        break
+      case 'format':formatBody(key);break
+      case 'logState':manualState(d);break
+      case 'setState':
+        if(key!=='pending'&&!(d.overrides[version]||d).body.trim())throw Error('请先填写正文')
+        InkDesk.mark(d,version,key)
+        persist();modal.close();render();break
       case 'detail':details(story());break
       case 'saveDetail':
+        if(model.bookmarks.length>=5000)throw Error('已达 5000 条收藏，请备份并整理后再添加')
         if(detailItem&&!isSaved(detailItem))model.bookmarks.unshift(subject(detailItem))
-        persist();modal.close();sidebar();render();notice('已加入选题夹');break
+        persist();modal.close();sidebar();render();if(storageOK)notice('已加入选题夹');break
       case 'startDetail':
         if(detailItem)addDraft(detailItem.title,'',model.bookmarks.find(v=>v.url===detailItem.url)||detailItem)
         break
@@ -587,6 +770,7 @@
           model.bookmarks=model.bookmarks.filter(a=>a.url!==v.url)
           notice('已移出选题夹')
         } else {
+          if(model.bookmarks.length>=5000)throw Error('已达 5000 条收藏，请备份并整理后再添加')
           model.bookmarks.unshift(subject(v))
           notice('已加入选题夹')
         }
@@ -643,10 +827,13 @@
     const v=page==='edit'?d:(d.overrides[version]||={title:d.title,body:d.body})
     v[el.id]=el.value
     d.at=Date.now()
-    $('#words').textContent=count(v.body)+' 字'
+    $('#words').textContent=page==='edit'?editionStats(v):count(v.body)+' 字'
+    if(page==='edit'&&sidePreview)$('.live-paper .preview').innerHTML='<h2>'+e(d.title||'未命名稿件')+'</h2>'+articleHTML(d.body)
     if(page==='send'){
       $('#limit').textContent=[...v.title].length+(dest(version).cap?' / '+dest(version).cap:'')+' 字'
       $('#fork').textContent='独立版本'
+      $('.progress-record').innerHTML=stagePanel(d)
+      if(d.receipts?.[version])$('.platform.chosen small').textContent=stageName[InkDesk.stage(d,version)]
       $('#check').textContent=problem({id:version,title:v.title,body:v.body})
     }
     persist()
@@ -676,13 +863,26 @@
     } catch(err){openBox('导入失败',`<p>${err instanceof SyntaxError?'请使用拾讯导出的备份文件。':e(err.message)}</p>`)}
   })
   document.addEventListener('keydown',ev=>{
-    if(modal.open)return
+    if($('dialog[open]')||ev.isComposing)return
+    if((ev.ctrlKey||ev.metaKey)&&['edit','send'].includes(page)&&draft()){
+      if(ev.key.toLowerCase()==='s'){ev.preventDefault();notice(checkpoint(draft(),true)?'已保存当前版本':'没有新增版本，请检查是否与上版相同或存储已满');return}
+      if(ev.key.toLowerCase()==='b'&&ev.target.id==='body'&&page==='edit'){ev.preventDefault();formatBody('bold');return}
+    }
     if(ev.key==='Escape')document.body.classList.remove('menu')
     if(ev.key==='/'&&!ev.ctrlKey&&!ev.altKey&&!ev.metaKey&&$('#search')&&!ev.target.matches('input,textarea,select')){ev.preventDefault();$('#search').focus()}
   })
   modal.addEventListener('cancel',ev=>{if(busy)ev.preventDefault()})
   modal.addEventListener('close',()=>{connectSession++;pending=restore=null})
   window.addEventListener('beforeunload',ev=>{if(busy||!storageOK){ev.preventDefault();ev.returnValue=true}})
+  for(const ev of ['inkpwa:change','offline','online']) window.addEventListener(ev,()=>{
+    if($('#local'))$('#local').innerHTML=status()
+    if(ev==='offline'){
+      verified.clear()
+      for(const s of enabled())failed[s.id]='已断网，展示上次缓存'
+      updateBoards()
+    }
+    if(ev==='online'){if(refreshing)refreshQueued=true;else refresh()}
+  })
   window.addEventListener('hashchange',route)
   window.addEventListener('storage',ev=>{if(ev.key===storageKey||ev.key===null){if(storageOK&&!busy&&!modal.open&&page!=='edit'&&page!=='send'){try{const data=localStorage.getItem(storageKey);model=data?backup(JSON.parse(data),sources):initial();lastSaved=data;schedule();full();return}catch{}}blocked=true;storageOK=false;notice('其他窗口已更改本机数据，请导出后刷新')}})
   route()

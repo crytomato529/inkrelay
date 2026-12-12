@@ -54,10 +54,14 @@
       for(const key of Object.keys(v.overrides)) {valid(dest(key)); overrides[key]=copy(v.overrides[key])}
       const selected=list(v.selected,k=>{valid(dest(k));return k},5)
       valid(new Set(selected).size===selected.length)
-      return {...copy(v),id:ref(v.id),at:stamp(v.at),source:v.source?item(v.source):null,selected,overrides}
+      const draft={...copy(v),id:ref(v.id),at:stamp(v.at),source:v.source?item(v.source):null,selected,overrides}
+      if(v.receipts&&globalThis.InkDesk)draft.receipts=InkDesk.receiptMap(v.receipts)
+      return draft
     })
     for(const a of [topics,drafts]) valid(new Set(a.map(v=>v.id)).size===a.length)
-    return {version:1,bookmarks,drafts,topics,interval:data.interval,mode:data.mode}
+    const restored={version:1,bookmarks,drafts,topics,interval:data.interval,mode:data.mode}
+    if(data.prefs&&globalThis.InkDesk)restored.prefs=InkDesk.cleanSettings(data.prefs,sources)
+    return restored
   }
   function articleHTML(body) {
     // Treat HTML as text. Only a small, non-executable Markdown subset is rendered.

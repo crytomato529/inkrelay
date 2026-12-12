@@ -78,6 +78,7 @@ test('daily history keeps only latest observations and original Zhihu ranks', as
     last_seen: time, latest_heat_value: 60000
   };
   mockFetch(t, url => {
+    if (url.endsWith('/hot.json')) return { updated: now, sources: [{ key: 'zhihu', ok: false }] };
     if (url.endsWith('README.md')) return '更新时间：' + time;
     assert.ok(url.endsWith('hot-question-' + date + '.json'));
     return { updated_at: time, items: [current, { ...current, last_seen: 'old', latest_rank: 1 }] };
@@ -86,6 +87,82 @@ test('daily history keeps only latest observations and original Zhihu ranks', as
   assert.deepEqual(board.items.map(item => item.rank), [8]);
   assert.equal(board.items[0].heat, '6万');
   assert.ok(board.dateLabel.endsWith(local.slice(11, 16)));
+});
+
+test('one shared snapshot loads eight boards, preserving row identity, exact IDs and search ranking', async t => {
+  const topics = [
+    ['toutiao', 'www.toutiao.com/trending/9876543210987654321/'],
+    ['36kr', '36kr.com/p/9876543210987654321'],
+    ['sspai', 'sspai.com/post/1212'],
+    ['juejin', 'juejin.cn/post/9876543210987654321'],
+    ['v2ex', 'www.v2ex.com/t/3245'],
+    ['bilibili-hot', 'search.bilibili.com/all?keyword=sample'],
+    ['baidu', 'www.baidu.com/s?wd=sample'],
+    ['zhihu', 'www.zhihu.com/question/1212']
+  ];
+  const request = mockFetch(t, url => {
+    assert.equal(url, 'https://raw.githubusercontent.com/xhjxhjcn/hot/main/data/hot.json');
+    return { updated: now, sources: [
+      { key: 'bilibili', ok: true, items: [{ title: '视频榜', url: 'https://www.bilibili.com/video/123' }] },
+      ...topics.map(([key, path]) => ({ key, ok: true, items: [
+        { title: '无效项', url: 'javascript:alert(0)' },
+        { title: key, hot: 12345, url: 'https://' + path + (path.includes('?') ? '' : '?tracking=123#jump') }
+      ] }))
+    ] };
+  });
+  const results = await Promise.all(topics.map(([key]) => load(key.replace('-hot', ''))));
+  assert.equal(request.mock.callCount(), 1);
+  results.forEach((result, index) => {
+    const [key, path] = topics[index];
+    assert.equal(result.updatedAt, now);
+    assert.deepEqual(result.items, [{ title: key, url: 'https://' + path, rank: 2, heat: '1.2万' }]);
+  });
+});
+
+test('technology feeds reject wrong paths, missing dates, repeated links and stale entries', async t => {
+  let updated = now;
+  let stale = false;
+  mockFetch(t, () => ({ updated, sources: [{ key: 'sspai', ok: true, stale, items: [
+    { title: '主页', url: 'https://sspai.com/' },
+    { title: '跳转', url: 'https://sspai.com/redirect?url=https://example.org/' },
+    { title: '其他平台', url: 'https://juejin.cn/post/123' },
+    { title: '文章', url: 'https://sspai.com/post/123' },
+    { title: '重复', url: 'https://sspai.com/post/123?tracking=123' }
+  ] }] }));
+  const { items } = await load('sspai');
+  assert.deepEqual(items, [{ title: '文章', rank: 4, url: 'https://sspai.com/post/123' }]);
+  updated = null;
+  await assert.rejects(load('sspai'), /时间无效/);
+  updated = now;
+  stale = true;
+  await assert.rejects(load('sspai'), /暂未提供/);
+  await assert.rejects(load('toutiao'), /暂未提供/);
+});
+
+test('a shared failure still allows independent fallback and later retry', async t => {
+  let outage = true;
+  const request = mockFetch(t, url => {
+    if (url.endsWith('/hot.json')) {
+      if (outage) throw new Error('offline');
+      return { updated: now, sources: [{ ok: true, key: 'v2ex',
+        items: [{ title: 'Recovered', url: 'https://www.v2ex.com/t/1234' }] }] };
+    }
+    assert.ok(url.endsWith('/rankings.json'));
+    return { platforms: { bilibili: { status: 'success', updatedAt: now, items: [
+      { title: 'No search', url: 'https://search.bilibili.com/', rank: 1 },
+      { title: 'A & B', url: 'https://search.bilibili.com/all?keyword=A+%26+B&other=1', rank: 2 }
+    ] } } };
+  });
+  const [shared, fallback] = await Promise.allSettled([load('v2ex'), load('bilibili')]);
+  assert.equal(request.mock.callCount(), 2);
+  assert.equal(shared.status, 'rejected');
+  assert.equal(fallback.status, 'fulfilled');
+  assert.deepEqual(fallback.value.items, [
+    { title: 'A & B', url: 'https://search.bilibili.com/all?keyword=A%20%26%20B', rank: 2 }
+  ]);
+  outage = false;
+  assert.equal((await load('v2ex')).items[0].title, 'Recovered');
+  assert.equal(request.mock.callCount(), 3);
 });
 
 test('Baidu search links are topic-specific and GitHub uses the UTC archive date', async t => {

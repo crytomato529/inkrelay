@@ -41,9 +41,19 @@ ${rich(body)}
   }
 
   function archive(files) {
+    if (!Array.isArray(files) || files.length > 65535) throw Error('ZIP 文件数量超出上限');
+    const names = new Set();
     const entries = files.map(([path, text]) => ({
-      name: utf8.encode(path), data: utf8.encode(text),
+      name: filename(path), data: text instanceof Uint8Array ? text : utf8.encode(text),
     }));
+    function filename(path) {
+      const bytes = utf8.encode(path);
+      if (typeof path !== 'string' || bytes.length > 65535 || names.has(path)
+        || /[\\:\0]/.test(path) || path.split('/').some(p => !p || p === '.' || p === '..'))
+        throw Error('ZIP 文件名无效或重复');
+      names.add(path);
+      return bytes;
+    }
     const length = entries.reduce((total, item) =>
       total + 30 + 46 + 2 * item.name.length + item.data.length, 22);
     if (length > 0xffffffff) throw Error('导出内容超出 ZIP32 上限');
@@ -101,5 +111,5 @@ ${rich(body)}
     return archive(files);
   }
 
-  globalThis.InkExport = { zip, rich };
+  globalThis.InkExport = { zip, rich, archive };
 })();

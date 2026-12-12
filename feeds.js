@@ -8,7 +8,12 @@
     { id: 'zhihu', name: '知乎', color: '#1670d6' },
     { id: 'bilibili', name: 'B站', color: '#ce4678' },
     { id: 'baidu', name: '百度', color: '#3f50d2' },
-    { id: 'github', name: 'GitHub', color: '#263638' }
+    { id: 'github', name: 'GitHub', color: '#263638' },
+    { id: 'toutiao', name: '今日头条', color: '#d73432' },
+    { id: '36kr', name: '36氪', color: '#1268ae' },
+    { id: 'sspai', name: '少数派', color: '#c3362e' },
+    { id: 'juejin', name: '掘金', color: '#1b69de' },
+    { id: 'v2ex', name: 'V2EX', color: '#59636d' }
   ];
   const raw = 'https://raw.githubusercontent.com/';
   const live = 'https://solarhell.github.io/hot-search-crawler/latest.json';
@@ -16,6 +21,7 @@
   const questions = raw + 'coderyjc/zhihu-hot-hub/main/';
   const baidu = raw + 'chenyuhang77m-eng/top-rank-tracker/main/data/latest.json';
   const github = raw + 'hanishrao/trending-collection/main/api/daily/all.json';
+  const hot = raw + 'xhjxhjcn/hot/main/data/hot.json';
   const hosts = {
     weibo: 's.weibo.com',
     xiaohongshu: 'www.xiaohongshu.com',
@@ -23,7 +29,26 @@
     zhihu: 'www.zhihu.com',
     bilibili: 'search.bilibili.com',
     baidu: 'www.baidu.com',
-    github: 'github.com'
+    github: 'github.com',
+    toutiao: 'www.toutiao.com',
+    '36kr': '36kr.com',
+    sspai: 'sspai.com',
+    juejin: 'juejin.cn',
+    v2ex: 'www.v2ex.com'
+  };
+  // A title must point to a specific item. Avoid homepages and redirects, and
+  // strip per-fetch tracking parameters without converting long IDs to numbers.
+  const itemPaths = {
+    zhihu: /^\/question\/\d+\/?$/,
+    toutiao: /^\/(?:trending|article)\/\d+\/?$/,
+    '36kr': /^\/p\/\d+\/?$/,
+    sspai: /^\/post\/\d+\/?$/,
+    juejin: /^\/post\/\d+\/?$/,
+    v2ex: /^\/t\/\d+\/?$/
+  };
+  const searches = {
+    bilibili: ['/all', 'keyword'],
+    baidu: ['/s', 'wd']
   };
 
   // A simultaneous refresh of all boards shares a single request per document.
@@ -33,7 +58,7 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     const request = fetch(url, {
-      credentials: 'omit', referrerPolicy: 'no-referrer', signal: controller.signal
+      credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal
     }).then(response => {
       if (!response.ok) throw new Error('上游服务返回 ' + response.status);
       return url.endsWith('.md') ? response.text() : response.json();
@@ -57,12 +82,27 @@
     if (Date.now() - time > 48 * 3600000) throw new Error('上游榜单已超过 48 小时未更新');
     const items = [];
     const seen = new Set();
+    const links = new Set();
     for (const row of rows) {
       if (typeof row?.title !== 'string' || !row.title.trim() || row.title.length > 500) continue;
       if (!Number.isSafeInteger(row.rank) || row.rank <= 0 || seen.has(row.rank)) continue;
       let url;
       try { url = new URL(row.url); } catch { continue; }
       if (url.origin !== 'https://' + hosts[id] || url.username || url.password) continue;
+      if (itemPaths[id]) {
+        if (!itemPaths[id].test(url.pathname)) continue;
+        url.search = '';
+        url.hash = '';
+        if (links.has(url.href)) continue;
+        links.add(url.href);
+      }
+      if (searches[id]) {
+        const [path, term] = searches[id];
+        const keyword = url.searchParams.get(term);
+        if (url.pathname !== path || !keyword?.trim()) continue;
+        url.search = '?' + term + '=' + encodeURIComponent(keyword);
+        url.hash = '';
+      }
       const entry = { title: row.title.trim(), url: url.href, rank: row.rank };
       const label = row.heat ?? heat(row.hot);
       if (typeof label === 'string' && label && label.length < 32) entry.heat = label;
@@ -77,8 +117,26 @@
     return { items, updatedAt: new Date(time).toISOString(), dateLabel };
   }
 
+  async function snapshot(id) {
+    const data = await read(hot);
+    // Bilibili has separate video and search charts. Keep the search ranking.
+    const key = id === 'bilibili' ? 'bilibili-hot' : id;
+    const list = data.sources?.find(s => s.key === key);
+    if (data.stale || list?.ok !== true || list.stale || !Array.isArray(list.items)) {
+      throw new Error('上游暂未提供该榜单');
+    }
+    const rows = list.items.map((item, index) => ({
+      title: item?.title, url: item?.url, hot: item?.hot, rank: item?.rank ?? index + 1
+    }));
+    return board(id, data.updated, rows);
+  }
+
   async function load(id) {
     if (!sources.some(source => source.id === id)) throw new Error('未知榜单');
+    if (['zhihu', 'baidu', 'bilibili'].includes(id)) {
+      // Prefer the half-hour collection. Each board also has its own archive.
+      try { return await snapshot(id); } catch { /* try the independent source below */ }
+    } else if (itemPaths[id]) return snapshot(id);
     if (id === 'github') {
       const data = await read(github);
       return board(id, data.pubDate, data.items.map((row, index) => ({

@@ -1,0 +1,39 @@
+dialog.ink-cards{padding:0;width:min(802px,95vw);max-width:95vw;max-height:96dvh;color:#20312d;background:#fff}
+.ic-bar,.ic-nav,.ic-group,.ic-buttons{display:flex;align-items:center;gap:8px}
+.ic-bar{justify-content:space-between;padding:14px 22px;border-bottom:1px solid #e2e9e5}
+.ic-bar h2{margin:0;font-size:18px}
+.ink-cards button:disabled{cursor:default}
+.ink-cards .ic-x,.ic-nav button{width:34px;min-height:34px;font:24px/1 sans-serif;padding:0}
+.ink-cards .ic-x{border:none}
+.ic-layout{display:grid;grid-template-columns:1fr 302px}
+.ic-stage{display:grid;justify-items:center;gap:16px;align-content:center;background:#eaf0ed;padding:22px 14px 12px}
+.ic-stage canvas{display:block;width:min(100%,43dvh);max-width:390px;aspect-ratio:3/4;height:auto;box-shadow:0 6px 18px #123f3420}
+.ic-nav{gap:16px}
+.ic-nav output{font-size:13px;font-variant-numeric:tabular-nums;min-width:54px;text-align:center}
+.ic-opts{padding:28px 22px;display:flex;flex-direction:column;gap:24px}
+.ic-group{margin-top:10px;gap:6px}
+.ic-group button{flex:1;padding:8px 4px}
+.ic-group [aria-pressed=true]{border-color:#106654;box-shadow:0 0 0 1px #106654;background:#f0f9f5;color:#0c5644;font-weight:700}
+[data-ic-style]::before{content:"";width:14px;height:16px;border-radius:3px;border:1px solid #17282224;background:#fbf8f0}
+[data-ic-style=jade]::before{background:#0b3c34}
+[data-ic-style=apricot]::before{background:#ffa562}
+.ic-opts .ic-note{white-space:pre-line;margin:0;color:#526b61;font-size:13px}
+.ic-buttons{margin-top:auto;align-items:stretch;flex-direction:column}
+.ic-buttons button{min-height:41px}
+@media(max-width:660px){
+.ic-bar{padding:7px 15px}
+.ic-layout{display:block}
+.ic-stage{padding:12px;gap:9px}
+.ic-stage canvas{width:min(83%,31dvh)}
+.ic-opts{gap:13px;padding:14px 16px}
+.ic-opts>div:not(.ic-buttons){display:grid;grid-template-columns:68px 1fr;align-items:center;font-size:13px}
+.ic-group{margin:0}
+.ic-buttons{flex-direction:row}
+.ic-buttons button{flex:1;padding:6px}
+.ic-opts .ic-note{white-space:normal;font-size:12px}
+}
+@media(max-width:360px){
+.ic-opts{padding:12px;gap:10px}
+.ic-stage canvas{width:min(80%,29dvh)}
+.ic-group button{gap:4px}
+}
