@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#106654">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' chrome-extension:; style-src 'self'; img-src 'self' data:; connect-src 'self' https://solarhell.github.io https://raw.githubusercontent.com https://ibook000.github.io; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'">
+<title>拾讯 InkRelay · 热点雷达</title>
+<link rel="icon" href="./mark.svg">
+<link rel="stylesheet" href="./style.css">
+<script defer src="./feeds.js"></script>
+<script defer src="./core.js"></script>
+<script defer src="./app.js"></script>
+</head>
+<body>
+<aside id="rail"></aside>
+<button id="shade" aria-label="收起菜单" data-act="menu"></button>
+<main>
+  <header id="toolbar"></header>
+  <div id="page"></div>
+</main>
+<dialog id="modal" aria-labelledby="mtitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<input id="restore" type="file" accept=".json,application/json" hidden>
+<input id="import" type="file" accept=".txt,.md,text/plain,text/markdown" hidden>
+<noscript>拾讯需要浏览器启用 JavaScript 才能读取热榜、编辑和保存稿件。</noscript>
+</body>
+</html>
