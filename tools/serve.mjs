@@ -8,6 +8,7 @@ const files = new Map([
   ['sw.js','text/javascript'], ['pwa.js','text/javascript'], ['manifest.webmanifest','application/manifest+json'],
   ['icon-192.png','image/png'], ['icon-512.png','image/png'],
   ['desk.js','text/javascript'], ['desk.css','text/css'], ['cards.js','text/javascript'], ['cards.css','text/css'],
+  ['inbox.js','text/javascript'], ['inbox.css','text/css'],
   ['mark.svg','image/svg+xml'], ['range.svg','image/svg+xml']
 ])
 const address = '127.0.0.1:8174'

@@ -55,6 +55,7 @@
       const selected=list(v.selected,k=>{valid(dest(k));return k},5)
       valid(new Set(selected).size===selected.length)
       const draft={...copy(v),id:ref(v.id),at:stamp(v.at),source:v.source?item(v.source):null,selected,overrides}
+      if(v.references!==undefined) draft.references=list(v.references,item,12)
       if(v.receipts&&globalThis.InkDesk)draft.receipts=InkDesk.receiptMap(v.receipts)
       return draft
     })
@@ -87,6 +88,11 @@
     if(p.cap&&[...target.title.trim()].length>p.cap) return '标题建议控制在 '+p.cap+' 字以内'
     return ''
   }
+  function confirmAccount(accounts,expected) {
+    const matches=accounts.filter(v=>v?.type===expected.type)
+    if(matches.length!==1||!expected.uid&&!expected.title)return false
+    return ['uid','title'].every(k=>String(matches[0][k]??'')===String(expected[k]??''))
+  }
   function submit(syncer,account,target,timeout=90000) {
     if(!dest(target.id)?.sync||account.type!==target.id||problem(target)) throw Error('请先核对平台与稿件内容')
     return new Promise(resolve=>{
@@ -103,11 +109,13 @@
           accounts:[account],
           post:{title:target.title.trim(),content:articleHTML(target.body)}
         },task=>{
-          const v=Array.isArray(task?.accounts)&&task.accounts.find(a=>a?.type===account.type)
+          const rows=Array.isArray(task?.accounts)?task.accounts.filter(a=>a?.type===account.type):[]
+          const v=rows[0]
+          if(rows.length>1||v&&['uid','title'].some(k=>account[k]&&v[k]&&String(account[k])!==String(v[k])))return finish('unknown')
           if(v && ['done','failed'].includes(v.status)) finish(v.status)
         },()=>{})
       } catch {finish('unknown')}
     })
   }
-  globalThis.InkCore={destinations,dest,escape,link,matches,id,initial,backup,articleHTML,packet,problem,submit}
+  globalThis.InkCore={destinations,dest,escape,link,matches,id,initial,backup,articleHTML,packet,problem,submit,confirmAccount}
 })()

@@ -4,7 +4,7 @@ const prefix = 'inkrelay-shell:' + base + ':'
 const cacheName = prefix + '1-' + (new URL(self.location.href).searchParams.get('v') || 'default')
 const shell = [
   'index.html', 'manifest.webmanifest', 'mark.svg', 'range.svg', 'icon-192.png', 'icon-512.png',
-  'style.css', 'cards.css', 'desk.css',
+  'style.css', 'cards.css', 'desk.css', 'inbox.css', 'inbox.js',
   'feeds.js', 'core.js', 'trends.js', 'export.js', 'revisions.js', 'cards.js', 'desk.js',
   'app.js', 'pwa.js'
 ]

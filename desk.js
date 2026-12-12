@@ -87,5 +87,24 @@
     const change=part.split('\n').map(line=>strip?line.slice(marker.length):marker+line).join('\n')
     return {text:text.slice(0,left)+change+text.slice(last),start:left,end:left+change.length}
   }
-  globalThis.InkDesk={cleanSettings,digest,markdown,receiptMap,stage,mark,format}
+
+  function reports(d) {
+    return d.selected.map(id=>{
+      const p=dest(id),v=d.overrides[id]||d
+      const title=v.title.trim(),body=v.body.trim()
+      const titleCount=Array.from(title).length,bodyCount=Array.from(body).length
+      const errors=[],reminders=[]
+      if(!title)errors.push({field:'title',message:'请填写标题'})
+      if(!body)errors.push({field:'body',message:'请填写正文'})
+      if(p.cap&&titleCount>p.cap)errors.push({field:'title',message:'标题超出 '+(titleCount-p.cap)+' 字',offset:v.title.indexOf(title)+Array.from(title).slice(0,p.cap).join('').length})
+      if(id==='xiaohongshu'&&bodyCount>10000)errors.push({field:'body',message:'长文正文超出 '+(bodyCount-10000)+' 字',offset:v.body.indexOf(body)+Array.from(body).slice(0,10000).join('').length})
+      if(/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(title))errors.push({field:'title',message:'标题含有换行或无效字符'})
+      if(/[\p{Cs}\0]/u.test(body))errors.push({field:'body',message:'正文含有无效字符'})
+      if(/(^|\n)\s*---\s*(\n|$)/.test(body))reminders.push('发现图卡分隔线，文字版会保留该行。')
+      if(/!\[[^\]\n]*\]\(|<img(?:\s|>)/i.test(body))reminders.push('正文含图片标记，请在创作后台补图。')
+      if(d.receipts?.[id])reminders.push('该平台有过分发记录，请先核对后台。')
+      return {id,titleCount,bodyCount,independent:!!d.overrides[id],stage:stage(d,id),errors,reminders}
+    })
+  }
+  globalThis.InkDesk={reports,cleanSettings,digest,markdown,receiptMap,stage,mark,format}
 })()

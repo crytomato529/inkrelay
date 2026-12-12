@@ -74,3 +74,59 @@ test('binary ZIP preserves PNG bytes and rejects traversal, empty or repeated pa
     assert.throws(()=>archive([[path,image]]));
   assert.throws(()=>archive([['x',image],['x',image]]));
 });
+
+test('optional cover keeps title and subtitle separate from body and never duplicates the title',()=>{
+  const input={title:'会议结束以后，谁来跟进？',subtitle:'如何做出明确决定',body:'正文中的内容。'};
+  const normal=paginate(input,46,measure);
+  assert.equal(normal[0][0].kind,'title');
+  assert.equal(normal.length,1);
+  const [cover,...others]=paginate({...input,cover:true},46,measure);
+  assert.equal(cover.filter(r=>r.kind==='cover').map(r=>r.text).join(''),input.title);
+  assert.equal(cover.filter(r=>r.kind==='subtitle').map(r=>r.text).join(''),input.subtitle);
+  assert.equal(others.flat().map(r=>r.text).join(''),input.body);
+  assert.equal(paginate({cover:true,title:'独立标题'},46,measure).length,1);
+  assert.throws(()=>paginate({cover:true,body:'无标题'},46,measure),/需要文章标题/);
+  assert.throws(()=>paginate({cover:true,title:'字'.repeat(181)},46,measure),/精简/);
+});
+
+test('cover sizing fits even long mixed Chinese and Latin text and fails clearly on overfull pages',()=>{
+  const title='设计与内容Design2026'.repeat(4),subtitle='专题编辑'.repeat(8);
+  const columns=(ch,px)=>/[a-z0-9]/i.test(ch)?px*.63:px;
+  const [rows]=paginate({title,subtitle,cover:true},52,columns);
+  assert.equal(rows.map(r=>r.text).join(''),title+subtitle);
+  let edge=200;
+  for(const row of rows) {
+    assert.ok(row.y>=edge);
+    edge=row.y+row.height;
+    assert.ok(edge<1143);
+    assert.ok([...row.text].reduce((n,ch)=>n+columns(ch,row.px),0)<=904);
+  }
+  assert.throws(()=>paginate({cover:true,title:'标题',subtitle:'副'.repeat(400)},52,measure),/文字太多/);
+});
+
+test('a standalone separator creates a new page, excluding empty sections and preserving inline dashes',()=>{
+  const body='---\r\n甲---乙\r\n  --- \r\n---\r\n第二页\r\n---\r\n';
+  const pages=paginate({body},46,measure);
+  assert.deepEqual(pages.map(p=>p.map(r=>r.text).join('')),['甲---乙','第二页']);
+  const withCover=paginate({title:'标题',body,cover:true},46,measure);
+  assert.equal(withCover.length,3);
+  assert.throws(()=>paginate({body:'---\n---'},46,measure),/请先/);
+  assert.throws(()=>paginate({title:'超限',cover:true,body:'内容\n---\n'.repeat(60)},46,measure),/60 页/);
+});
+
+test('an automatically generated one-line tail is rebalanced without crossing a forced break',()=>{
+  const lines=Array.from({length:12},(_,i)=>'自然段'+i);
+  const pages=paginate({body:lines.join('\n')+'\n---\n单独保留'},46,measure);
+  assert.equal(pages.length,3);
+  assert.ok(pages[1].length>=3);
+  assert.deepEqual(pages.flat().map(r=>r.text),[...lines,'单独保留']);
+  assert.equal(pages[2].length,1);
+  for(const page of pages) {
+    let bottom=152;
+    for(const row of page) {
+      assert.ok(row.y>=bottom);
+      bottom=row.y+row.height;
+      assert.ok(bottom<=1288);
+    }
+  }
+});

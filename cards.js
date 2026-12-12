@@ -41,11 +41,88 @@
     return lines;
   }
 
+  // The first and last sections on either side of a manual break are independent.
+  // Move a few lines back to a short final page without splitting a short paragraph.
+  function balance(pages) {
+    const last=pages.at(-1), prior=pages.at(-2);
+    if (!prior || last.length>=3 || prior.length<6) return;
+    const target=Math.min(6,Math.floor((last.length+prior.length)/2));
+    let best=0, score=Infinity;
+    for(let n=2;n<=target-last.length+1 && prior.length-n>=4;n++) {
+      const prev=prior.at(-n-1), first=prior.at(-n);
+      if (first.kind==='title' || prev.kind!=='body') continue;
+      const splitPara=first.block===prev.block;
+      if (splitPara && prior.at(-n-2)?.block!==prev.block) continue;
+      if (splitPara && prior.at(1-n).block!==first.block) continue;
+      const gap=prior.at(-1).block===last[0].block ? 0 : last[0].kind==='head'?37:23;
+      const used=prior.at(-1).y+prior.at(-1).height-first.y;
+      if (last.at(-1).y+last.at(-1).height+used+gap>bottom) continue;
+      const penalty=Math.abs(target-last.length-n)+(splitPara?1.5:0);
+      if (penalty<score) {best=n;score=penalty;}
+    }
+    if (!best) return;
+    const moved=prior.splice(-best);
+    const shift=moved[0].y-top;
+    for (const row of moved) row.y-=shift;
+    const tail=moved.at(-1);
+    const gap=tail.block===last[0].block ? 0 : last[0].kind==='head'?37:23;
+    for (const row of last) row.y+=tail.y+tail.height+gap-top;
+    last.unshift(...moved);
+  }
+
+  function coverPage(title,subtitle,measure) {
+    if (!title) throw Error('独立封面需要文章标题，请先补充标题。');
+    if (split(title).length>180) throw Error('封面标题过长，请精简标题或关闭独立封面。');
+    const sub=subtitle?wrap(subtitle,width,ch=>measure(ch,46,'subtitle')):[];
+    const extra=sub.length ? 60+sub.length*69 : 0;
+    for (const px of [122,110,98,88,78,68,60,54]) {
+      const advance=ch=>measure(ch,px,'cover');
+      const height=Math.round(px*1.24);
+      let lines=wrap(title,width,advance);
+      if (lines.length*height+extra>880) continue;
+      // Prefer complete phrases and avoid a very short last line on the cover.
+      if (lines.length>1) {
+        const average=split(title).reduce((n,ch)=>n+advance(ch),0)/lines.length;
+        const tokens=segmenter?Array.from(new Intl.Segmenter('zh-CN',{granularity:'word'}).segment(title),s=>s.segment):split(title);
+        const groups=[];
+        let line='',used=0;
+        for(const token of tokens) {
+          const w=split(token).reduce((n,ch)=>n+advance(ch),0);
+          if (used && !right.test(token[0]) && !left.test(line.at(-1))
+              && (used+w>width || (used>=average*.78 && (right.test(line.at(-1)) || used+w>average+px*.5)))) {
+            groups.push(line.trim());line='';used=0;
+          }
+          line+=token;used+=w;
+        }
+        if (line.trim()) groups.push(line.trim());
+        if(groups.length===lines.length && groups.every(s=>s && split(s).reduce((n,ch)=>n+advance(ch),0)<=width)) lines=groups;
+      }
+      const start=Math.round(684-(lines.length*height+extra)/2);
+      return [
+        ...lines.map((text,i)=>({text,y:start+i*height,px,height,kind:'cover'})),
+        ...sub.map((text,i)=>({text,y:start+lines.length*height+60+i*69,px:46,height:69,kind:'subtitle'}))
+      ];
+    }
+    throw Error('封面文字太多，请精简标题或副标题。');
+  }
+
   function paginate(input, size, measure) {
     const title = (input.title || '').trim().replace(/\s+/g,' ');
     const body = (input.body || '').trim().replace(/\r\n?/g,'\n');
-    if (!title && !body) throw Error('请先填写标题或正文，再生成图文卡片。');
     if (title.length + body.length > 60000) throw Error('文章过长，请分段生成卡片。');
+    const sections=body.split(/^[ \t]*---[ \t]*$/m).map(s=>s.trim()).filter(Boolean);
+    if (!title && !sections.length) throw Error('请先填写标题或正文，再生成图文卡片。');
+    const pages=[];
+    if (input.cover) pages.push(coverPage(title,(input.subtitle||'').trim().replace(/\s+/g,' '),measure));
+    if (!input.cover && !sections.length) sections.push('');
+    for (const [i,section] of sections.entries()) {
+      pages.push(...layout(!input.cover && !i ? title : '',section,size,measure));
+      if (pages.length>maxPages) throw Error('超过 60 页，请缩小字号或分段生成。');
+    }
+    return pages;
+  }
+
+  function layout(title,body,size,measure) {
     const blocks = [];
     if (title) blocks.push({ text:title, kind:'title', px:title.length > 34 ? 66 : 80 });
     for (const line of body.split('\n')) {
@@ -97,25 +174,52 @@
           pages.push(page);
           y = top;
         } else y += gap;
-        page.push({ text:lines[i], y, px, height, kind });
+        page.push({ text:lines[i], y, px, height, kind, block:b });
         y += height;
       }
     }
+    balance(pages);
     return pages;
   }
 
   function font(px,kind,style) {
-    const face = style==='paper' && kind!=='body' ? serif : sans;
-    return (kind==='body'?'400 ':'700 ')+px+'px '+face;
+    const normal=kind==='body' || kind==='subtitle';
+    const face = style==='paper' && !normal ? serif : sans;
+    return (normal?'400 ':'700 ')+px+'px '+face;
   }
-  function draw(ctx,pages,index,style,title) {
+  function coverArt(ctx,style) {
+    const [, ,accent,line]=themes[style];
+    ctx.save();
+    ctx.beginPath();ctx.rect(0,0,1080,232);ctx.clip();
+    ctx.strokeStyle=line;ctx.lineWidth=3;
+    for(let r=48;r<=286;r+=19) {
+      ctx.beginPath();ctx.arc(1020,-64,r,0,Math.PI*2);ctx.stroke();
+    }
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();ctx.rect(0,1143,1080,183);ctx.clip();
+    ctx.fillStyle=accent;
+    ctx.beginPath();ctx.arc(812,1255,72,0,2*Math.PI);ctx.fill();
+    ctx.fillStyle=themes[style][0];
+    for (const [x,y] of [[645,1467],[1046,1429]]) {
+      ctx.beginPath();ctx.arc(x,y,211,0,2*Math.PI);ctx.fill();
+      ctx.strokeStyle=accent;ctx.lineWidth=3;
+      for(let r=211;r>=99;r-=13) {
+        ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  function draw(ctx,pages,index,style,title,author,label) {
     const [bg,ink,accent,line] = themes[style];
+    const rows = pages[index], cover=rows[0].kind==='cover';
     ctx.fillStyle=bg;
     ctx.fillRect(0,0,1080,1440);
     ctx.textBaseline='middle';
     ctx.textAlign='left';
     ctx.fillStyle=line;
-    ctx.fillRect(88,103,904,2);
+    if (!cover) ctx.fillRect(88,103,904,2);
+    else coverArt(ctx,style);
     ctx.fillRect(88,1326,904,2);
     ctx.fillStyle=accent;
     if (style==='jade') {
@@ -127,21 +231,31 @@
       ctx.save();ctx.translate(110,62);ctx.rotate(Math.PI/4);
       ctx.fillRect(-14,-14,28,28);ctx.restore();
     }
-    ctx.font='500 27px '+sans;
-    if (index && title) {
-      const parts=split(title);
+    ctx.font='600 '+(cover?34:29)+'px '+sans;
+    if (label || (index && title)) {
+      const parts=split(label || title);
       ctx.fillStyle=ink;
       ctx.fillText(parts.slice(0,23).join('')+(parts.length>23?'…':''),156,62,777);
     }
     ctx.fillStyle=accent;
-    for (let j=0;j<3;j++) ctx.fillRect(935+22*j,58,10,10);
-    const rows = pages[index];
+    if (!cover) for (let j=0;j<3;j++) ctx.fillRect(935+22*j,58,10,10);
+    else ctx.fillRect(88,rows[0].y-54,108,10);
     const solo = rows.every(r=>r.kind==='title') && pages.length===1;
     const offset = solo ? Math.max(0,(bottom-rows.at(-1).y-rows.at(-1).height)/2-45) : 0;
     for (const row of rows) {
       ctx.font=font(row.px,row.kind,style);
-      ctx.fillStyle=row.kind==='head'?accent:ink;
+      ctx.fillStyle=row.kind==='head'||row.kind==='subtitle'?accent:ink;
       ctx.fillText(row.text,88,row.y+offset+row.height*.46,width);
+    }
+    if (author) {
+      ctx.fillStyle=ink;
+      ctx.font='600 '+(cover?38:29)+'px '+sans;
+      if (cover) ctx.fillText(author,88,1228,550);
+      else {
+        ctx.textAlign='right';
+        ctx.fillText(author,index<pages.length-1?873:992,1374,580);
+        ctx.textAlign='left';
+      }
     }
     ctx.fillStyle=accent;
     ctx.fillRect(88,1324,Math.round(width*(index+1)/pages.length),6);
@@ -173,6 +287,10 @@
       '<div class="ic-opts"><div><b>配色</b><div class="ic-group">'+
       '<button data-ic-style="paper">素纸</button><button data-ic-style="jade">松绿</button><button data-ic-style="apricot">杏橙</button></div></div>'+
       '<div><b>正文字号</b><div class="ic-group"><button data-ic-size="40">小</button><button data-ic-size="46">中</button><button data-ic-size="52">大</button></div></div>'+
+      '<label class="ic-toggle"><input class="ic-cover" type="checkbox">独立封面</label>'+
+      '<label class="ic-sub" hidden>副标题<input class="ic-subtitle" maxlength="48" placeholder="可选，最多 48 字"></label>'+
+      '<section class="ic-fields"><label>角标<input class="ic-label" maxlength="16" placeholder="栏目名称"></label>'+
+      '<label>署名<input class="ic-author" maxlength="16" placeholder="作者名称"></label></section>'+
       '<p class="ic-note" role="status"></p><div class="ic-buttons"><button class="ic-single">下载当前页</button>'+
       '<button class="ic-all primary">全部打包 ZIP</button></div></div></div>';
     document.body.append(dialog);
@@ -181,15 +299,24 @@
     const note=get('.ic-note'), prev=get('.ic-prev'), next=get('.ic-next');
     const single=get('.ic-single'), all=get('.ic-all');
     const file=[...(title || '图文卡片').replace(/[\\/:*?"<>|\p{Cc}]/gu,'_')].slice(0,48).join('');
-    const info='1080 × 1440 px · PNG\n仅在此设备生成，不上传稿件。';
+    const info='正文单独一行 --- 可手动分页。\n1080 × 1440 px · PNG · 本机生成';
+    const cover=get('.ic-cover'), subtitle=get('.ic-subtitle'), author=get('.ic-author'), label=get('.ic-label');
+    cover.checked=input.cover===true;
+    subtitle.value=String(input.subtitle||'');
+    author.value=String(input.author||'');
+    label.value=String(input.label||'');
     let style='paper', size=46, pages=[], index=0, busy=false;
+    function renderPage(context,n) {
+      draw(context,pages,n,style,title,author.value.trim(),label.value.trim());
+    }
     function preview() {
       prev.disabled=busy || index===0;
       next.disabled=busy || index>=pages.length-1;
       single.disabled=all.disabled=busy || !pages.length;
       get('output').textContent=pages.length?(index+1)+' / '+pages.length:'无预览';
-      if (pages.length) draw(ctx,pages,index,style,title);
+      if (pages.length) renderPage(ctx,index);
       else ctx.clearRect(0,0,1080,1440);
+      for (const field of [cover,subtitle,author,label]) field.disabled=busy;
       for (const btn of dialog.querySelectorAll('.ic-group button')) {
         btn.disabled=busy;
         btn.setAttribute('aria-pressed',String(btn.dataset.icStyle===style || Number(btn.dataset.icSize)===size));
@@ -197,8 +324,9 @@
     }
     function reset() {
       const widths=new Map();
+      get('.ic-sub').hidden=!cover.checked;
       try {
-        pages=paginate({ title, body },size,(ch,px,kind)=>{
+        pages=paginate({ title, body, cover:cover.checked, subtitle:subtitle.value },size,(ch,px,kind)=>{
           const key=kind+px+ch;
           if(!widths.has(key)) {
             ctx.font=font(px,kind,style);
@@ -223,7 +351,7 @@
           for (let n=0;n<pages.length;n++) {
             if (!dialog.open) return;
             note.textContent='正在生成第 '+(n+1)+' / '+pages.length+' 页…';
-            draw(output,pages,n,style,title);
+            renderPage(output,n);
             const blob=await png(buffer);
             files.push([pad(n+1)+'.png',new Uint8Array(await blob.arrayBuffer())]);
           }
@@ -244,11 +372,14 @@
     dialog.onclose=()=>dialog.remove();
     dialog.onkeydown=ev=>{
       ev.stopPropagation();
+      if (ev.target.matches('input:not([type=checkbox])')) return;
       if(ev.key==='ArrowLeft') turn(-1);
       if(ev.key==='ArrowRight') turn(1);
     };
     prev.onclick=()=>turn(-1);next.onclick=()=>turn(1);
     single.onclick=()=>save(false);all.onclick=()=>save(true);
+    cover.onchange=subtitle.oninput=()=>{index=0;reset();};
+    author.oninput=label.oninput=preview;
     for (const btn of dialog.querySelectorAll('.ic-group button')) btn.onclick=()=>{
       if (btn.dataset.icStyle) style=btn.dataset.icStyle;
       if (btn.dataset.icSize) size=Number(btn.dataset.icSize);

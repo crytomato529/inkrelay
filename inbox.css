@@ -1,0 +1,38 @@
+dialog.ink-inbox{width:min(680px,94vw);max-height:90vh;max-height:90dvh;overflow:hidden}
+.ink-inbox[open]{display:flex;flex-direction:column}
+.ink-inbox .ib-close{font-size:24px}
+.ink-inbox h2 small{margin-left:8px;color:var(--teal)}
+.ink-inbox .ib-note{margin:8px 0;line-height:1.7}
+.ink-inbox .ib-warning{color:#944622}
+.ink-inbox .ib-error:empty{display:none}
+.ink-inbox .ib-error{margin:4px 0;padding:7px 10px;border-radius:7px;background:#fff0ed;color:#963921;overflow-wrap:anywhere}
+.ib-tools,.ib-foot,.ib-ops,.ib-meta,.ib-tools label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ib-tools{padding:6px 0 14px;border-bottom:1px solid var(--line)}
+.ib-tools label{cursor:pointer;font-weight:500;gap:6px}
+.ib-tools input[type=checkbox]{margin:0}
+.ib-tools select{max-width:45%;text-overflow:ellipsis}
+.ib-tools .text,.ib-foot .quiet,.ib-ops .quiet{margin-left:auto}
+.ib-scroll{overflow-y:auto;overscroll-behavior:contain;min-height:96px;scrollbar-width:thin}
+.ib-item{border-bottom:1px solid var(--line);padding:16px 12px 16px 16px;position:relative}
+.ib-item:last-child{border:0}
+.ib-new:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--teal);position:absolute;left:1px;top:24px}
+.ib-item a{display:block;margin:7px 0 5px;font-size:15px;font-weight:600;overflow-wrap:anywhere;line-height:1.6}
+.ib-meta,.ib-ops{font-size:12px;color:var(--teal);gap:6px}
+.ib-meta b{color:#4d625c;margin-right:4px}
+.ib-meta span{background:var(--soft);color:#556d67;border-radius:5px;padding:2px 7px;overflow-wrap:anywhere}
+.ib-ops{margin-top:8px}
+.ib-ops button{padding:4px 12px;font-size:12px;min-height:32px}
+.ib-ops .quiet,.ib-foot .quiet{color:#596e66}
+.ib-foot{padding-top:12px;border-top:1px solid var(--line)}
+.ib-foot>span{margin-right:auto}
+.ib-more{width:100%;margin-block:14px}
+.ib-empty{text-align:center;padding:40px 16px}
+@media(max-width:560px){
+  dialog.ink-inbox{padding:16px}
+  .ib-item{padding:14px 5px 14px 12px}
+  .ib-tools,.ib-foot{gap:7px}
+  .ib-tools select{max-width:40%;padding-inline:6px}
+  .ib-note,.ib-tools label,.ib-tools .text{font-size:12px}
+  .ib-foot>span{width:100%;font-size:13px}
+  .ib-ops button{min-height:36px}
+}

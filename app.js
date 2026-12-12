@@ -6,6 +6,8 @@
   const $$=s=>Array.from(document.querySelectorAll(s))
   const names={home:'热点雷达',saved:'选题夹',drafts:'稿件库',edit:'编辑稿件',send:'多平台分发'}
   const paths={
+    inbox:'M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5',
+    clip:'m20 10-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 1 1 5 5l-9 9a2 2 0 1 1-3-3l8-8',
     up:'m6 15 6-6 6 6',pin:'M12 20V5M6 11l6-6 6 6M5 3h14',
     image:'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
     news:'M5 4h16v16H5a2 2 0 0 1-2-2V8h2m1-4v14m4-10h7m-7 4h7m-7 4h4',
@@ -173,6 +175,118 @@
   function visible() {
     return all().filter(v=>(!filter||v.source===filter)&&(!topic||inTopic(v,topicFor()))&&matchesQuery(v.title,source(v.source).name))
   }
+
+  const inbox=globalThis.InkInbox?.create((()=>{try{return localStorage}catch{return null}})())
+  const unread=()=>inbox?.unread()||0
+  function inboxUpdate(){
+    const n=unread()
+    for(const node of $$('[data-unread]'))node.textContent=n>99?'99+':n||''
+  }
+  window.addEventListener('inkInbox:change',inboxUpdate)
+  function showInbox(){
+    if(!inbox)return notice('关注收件箱暂时无法打开，请联网刷新')
+    document.body.classList.remove('menu')
+    inbox.open({
+      isSaved,onSave(v){
+        if(isSaved(v))return true
+        if(model.bookmarks.length>=5000)throw Error('选题夹已满，请先整理')
+        model.bookmarks.unshift(subject(v))
+        if(!persist()){model.bookmarks.shift();return false}
+        sidebar()
+        if(page==='home'||page==='saved')render()
+        return true
+      },
+      onWrite(v) {
+        const chosen=model.bookmarks.find(b=>b.url===v.url)||v
+        addDraft(chosen.title,'',chosen)
+        return true
+      }
+    })
+  }
+  const refsOf=d=>d?.references||(d?.source?[d.source]:[])
+  let refState=null
+  function renderRefs(d){
+    const refs=refsOf(d)
+    if(!refs.length)return ''
+    return `<details class="reference attached" ${refs.length===1?'open':''}>
+      <summary>选题参考 · ${refs.length} 条 <small>不随正文导出</small></summary>
+      ${refs.map(v=>`<div><span>${source(v.source).name}</span>${anchor(v.url,v.title)}${v.note?`<p>${e(v.note)}</p>`:''}</div>`).join('')}
+      </details>`
+  }
+  function chooseRefs(d=null){
+    const original=refsOf(d)
+    const rows=[...new Map([...original,...model.bookmarks].map(a=>[a.url,a])).values()]
+    if(!rows.length){
+      openBox('添加选题参考','<p>先在热榜上点书签收藏感兴趣的选题，再回来选取参考资料。</p>',btn('dismiss','返回')+btn('return','去看热榜','home','primary'))
+      return
+    }
+    refState={rows,selected:new Set(original.map(v=>v.url)),draftId:d?.id}
+    openBox(d?'管理选题参考':'多条选题合写一稿',`<p>可选 1 至 12 条，原文和备注只在编辑器中展示。${d?'取消勾选可以移除参考。':'首选标题会用作草稿标题，可自行修改。'}</p>
+      <input type="search" placeholder="搜索收藏标题、平台或备注" id="refSearch" aria-label="搜索参考资料">
+      <div id="refList"></div><p class="choose-tip"></p>`,
+      `<strong id="refCount"></strong><span class="spacer"></span>`+btn('dismiss','取消')+btn('attachRefs',d?'更新参考':'创建稿件',d?'check':'edit','primary'),true)
+    filterRefs()
+  }
+  function filterRefs(){
+    if(!refState||!$('#refList'))return
+    const {rows,selected}=refState
+    const term=$('#refSearch').value.trim().toLowerCase()
+    let shown=0
+    $('#refList').innerHTML=rows.map((r,i)=>{
+      if(![r.title,source(r.source).name,r.note].some(v=>v?.toLowerCase().includes(term)))return ''
+      if(++shown>100)return ''
+      return `<label class="ref-row"><input type="checkbox" data-ref="${i}" ${selected.has(r.url)?'checked':''}>${badge(r.source)}
+        <span>${e(r.title)}<small>${source(r.source).name} · 第 ${r.rank} 名${r.note?' · '+e(r.note.slice(0,100)):''}</small></span></label>`
+    }).join('')||'<p>没有匹配的收藏</p>'
+    $('.choose-tip').textContent=shown>100?'显示前 100 条，请搜索缩小范围。':''
+    updateCount()
+  }
+  function updateCount(){
+    $('#refCount').textContent='已选 '+refState.selected.size+' / 12'
+    $('[data-act=attachRefs]').disabled=!refState.draftId&&!refState.selected.size
+    $$('[data-ref]').forEach(el=>el.disabled=refState.selected.size>=12&&!el.checked)
+  }
+  function attachRefs(){
+    if(!refState)return
+    const {rows,selected,draftId}=refState
+    const refs=[...selected].map(url=>subject(rows.find(v=>v.url===url)))
+    if(refs.length>12||(!draftId&&!refs.length))throw Error('请选择 1 至 12 条参考资料')
+    if(!draftId)return addDraft(refs[0].title,'',refs[0],refs)
+    const d=draft()
+    if(!d||d.id!==draftId)throw Error('当前稿件已切换')
+    const old={...d}
+    d.references=refs
+    d.source=null
+    d.at=Date.now()
+    if(!persist()){model.drafts[model.drafts.indexOf(d)]=old;throw Error('未能保存，请先检查本机空间并备份')}
+    modal.close()
+    render()
+    notice('已更新参考资料')
+  }
+  function audit(d){
+    const reports=InkDesk.reports(d)
+    if(!reports.length)return notice('请先勾选分发平台')
+    const bad=reports.filter(t=>t.errors.length)
+    openBox('分发前检查',`<p>检查了 ${reports.length} 个版本，${bad.length?'有 '+bad.length+' 个需要修改。':'当前文字格式检查通过。'} 仅检查本机文字和已知长度限制，发送前请在各平台核实图片和最终排版。</p>
+      ${reports.map(t=>{
+        const p=dest(t.id)
+        return `<div class="report-row"><div class="line">${badge(t.id)}<strong>${p.name}</strong><span class="spacer"></span>${btn('jumpIssue',t.errors.length?'去修改':'查看版本','edit','text',t.id)}</div>
+        <p>${t.independent?'独立版本':'跟随原稿'} · 标题 ${t.titleCount}${p.cap?' / '+p.cap:''} 字 · 正文 ${t.bodyCount} 字 · ${stageName[t.stage]}</p>
+        ${t.errors.map(issue=>`<p class="issue-line">${icon('help',15)}${e(issue.message)}</p>`).join('')}
+        ${!t.errors.length?`<p class="report-ok">${icon('check',14)} 文字格式通过</p>`:''}
+        ${t.reminders.map(v=>`<p class="report-note">${e(v)}</p>`).join('')}</div>`
+      }).join('')}`,btn('dismiss','返回编辑')+(bad.length?btn('jumpIssue','修改第一处','edit','primary',bad[0].id):btn('zip','打包下载 ZIP','download','primary')),true)
+  }
+  function jumpIssue(d,key){
+    version=key
+    const problem=InkDesk.reports(d).find(v=>v.id===key)?.errors[0]
+    modal.close()
+    render()
+    const input=$(problem?.field==='body'?'#body':'#title')
+    input.focus()
+    if(problem)input.setSelectionRange(problem.offset??input.value.length,input.value.length)
+    input.scrollIntoView({block:'center',behavior:'instant'})
+  }
   function sidebar() {
     dock()
     const items=all()
@@ -180,7 +294,7 @@
       <div class="rail-scroll">
       <div class="rail-head">工作台</div>
       <nav>${['home','saved','drafts','send'].map(k=>`<a href="#${k}${k==='send'&&current&&['edit','send'].includes(page)?'/'+current:''}" class="${(page==='edit'?'drafts':page)===k&&!topic?'on':''}">${icon(k,20)}${names[k]}${['saved','drafts'].includes(k)?`<b>${k==='saved'?model.bookmarks.length:model.drafts.length}</b>`:''}</a>`).join('')}</nav>
-      <div class="rail-utilities">${btn('digest','热点简报','news','quiet')}${btn('platforms','定制热榜','filter','quiet')}</div>
+      <div class="rail-utilities"><button data-act="inbox" class="quiet">${icon('inbox')}关注收件箱<b data-unread>${unread()||''}</b></button>${btn('digest','热点简报','news','quiet')}${btn('platforms','定制热榜','filter','quiet')}</div>
       <div class="rail-head watch">关注分组${small('topicAdd','plus','添加关注分组')}</div>
       ${model.topics.map((t,i)=>`<div class="topic ${topic===t.id?'on':''}">
       <button data-act="watch" data-key="${t.id}"><span class="tagdot d${i%5}"></span><span>${e(t.name)}</span><b>${items.filter(v=>inTopic(v,t)).length}</b></button>${small('topicEdit','edit','编辑'+t.name,t.id)}</div>`).join('')}
@@ -193,6 +307,7 @@
     $('#toolbar').innerHTML=`${small('menu','menu','打开菜单','','hamburger')}
       ${find?`<label class="search">${icon('search',20)}<input type="search" autocomplete="off" value="${e(query)}" id="search" aria-label="搜索" placeholder="${page==='home'?'搜索热点或平台':page==='saved'?'搜索选题或备注':'搜索标题或正文'}"><kbd>/</kbd></label>`:`<div class="crumb"><a href="#drafts">稿件库</a>${icon('right',15)}${names[page]}</div>`}
       <div class="spacer"></div>
+      <button data-act="inbox" class="mini notify-inbox" aria-label="关注收件箱" title="关注收件箱">${icon('inbox',19)}<b data-unread>${unread()||''}</b></button>
       ${page==='home'?btn('digest','热点简报','news','digest-button'):''}
       ${page==='home'?`<button data-act="interval" class="quiet cycle" title="设置刷新频率">${icon('clock',16)}${model.interval?model.interval+' 分钟刷新':'手动刷新'}${icon('down',13)}</button>${small('reload','refresh','刷新全部热榜','',refreshing?'spinning':'')}<i class="divider"></i>`:''}
       ${btn('new','新建稿件','plus','primary write')}`
@@ -309,7 +424,7 @@
   }
   function library(saved) {
     const rows=saved?model.bookmarks.filter(v=>matchesQuery(v.title,v.note,source(v.source).name)):model.drafts.filter(v=>matchesQuery(v.title,v.body)).sort((a,b)=>b.at-a.at)
-    return `<div class="heading"><h1>${names[page]}<small>${rows.length}</small></h1>${saved?(rows.length?btn('brief','下载选题简报','download'):''):btn('import','导入文章','upload')}</div>
+    return `<div class="heading"><h1>${names[page]}<small>${rows.length}</small></h1>${saved?(rows.length?'<div class="actions wrap">'+btn('brief','下载选题简报','download')+btn('combine','合并写稿','edit','primary')+'</div>':''):btn('import','导入文章','upload')}</div>
     ${rows.length?`<section class="panel records">${rows.map(v=>`<article>
       ${saved?badge(v.source):icon('drafts',24)}
       <div class="record">${saved?anchor(v.url,v.title):`<a href="#edit/${v.id}">${e(v.title||'未命名稿件')}</a>`}
@@ -388,7 +503,7 @@
     return `<div class="edit-tools">
       <button data-act="format" data-key="heading" title="小标题">H2</button>
       <button data-act="format" data-key="bold" title="加粗（Ctrl+B）"><strong>B</strong></button>
-      ${small('format','list','项目符号','list')}
+      ${small('format','list','项目符号','list')}${small('refs','clip','添加或修改选题参考')}
       <i class="divider"></i>${btn('cards','制作图卡','image','quiet')}
       <div class="spacer"></div>${small('history','clock','版本历史')}${small('copyRich','copy','复制带排版的正文')}${small('exportText','download','下载原稿')}
     </div>`
@@ -408,7 +523,7 @@
     return `<div class="heading editor-heading"><div class="actions">${btn('library','稿件库','back','quiet')}<small id="savedState">${storageOK?'已保存到本机':'保存失败，请导出'}</small></div>
       <div class="actions">${btn('togglePreview',sidePreview?'关闭双栏':'双栏预览','panel','split')}${btn('preview','预览','eye')}${btn('toSend','去分发','send','primary',d.id)}</div></div>
       <div class="workspace ${sidePreview?'split-on':''}"><div class="panel paper">
-      ${d.source?`<div class="reference">选题参考 · ${anchor(d.source.url,d.source.title)}${d.source.note?`<p>${e(d.source.note)}</p>`:''}</div>`:''}
+      ${renderRefs(d)}
       <input aria-label="标题" id="title" maxlength="2000" value="${e(d.title)}" placeholder="输入文章标题">
       ${editTools()}
       <textarea aria-label="正文" id="body" maxlength="250000" placeholder="写下你的想法，或粘贴已有的文章…">${e(d.body)}</textarea>
@@ -429,7 +544,7 @@
         <section class="panel channels"><div class="line"><h3>选择平台</h3><div class="spacer"></div>${btn('selectAll',d.selected.length===destinations.length?'清空选择':'全选','','text')}</div><p>勾选要导出的版本，点击平台名可单独编辑。</p>
         ${destinations.map(t=>`<div class="platform ${t===p?'chosen':''}"><input type="checkbox" data-target="${t.id}" aria-label="选择${t.name}" ${d.selected.includes(t.id)?'checked':''}>
         <button data-act="version" data-key="${t.id}">${badge(t.id)}<span>${t.name}<small>${InkDesk.stage(d,t.id)==='pending'?(t.sync?'支持扩展存草稿':'手动粘贴'):stageName[InkDesk.stage(d,t.id)]}</small></span>${icon('right',15)}</button></div>`).join('')}
-        <hr>${btn('connect','同步草稿','send','primary')}${btn('zip','打包下载 ZIP','download')}${btn('bundle','导出 JSON','download','quiet')}
+        <hr>${btn('audit','分发前检查','check')}${btn('connect','同步草稿','send','primary')}${btn('zip','打包下载 ZIP','download')}${btn('bundle','导出 JSON','download','quiet')}
         <p>同步需要 Wechatsync 扩展，仅限公众号、知乎。发送前需确认账号。</p>
         </section>
         <section class="panel variant"><div class="line"><h3>${p.name}</h3><span id="fork">${d.overrides[p.id]?'独立版本':'跟随原稿'}</span>
@@ -455,9 +570,15 @@
     render()
   }
   function route() {
-    const [name,key]=location.hash.slice(1).split('/')
+    const [name,key,...extra]=location.hash.slice(1).split('/')
     page=Object.hasOwn(names,name)?name:'home'
-    current=model.drafts.find(d=>d.id===key)?.id||model.drafts[0]?.id||''
+    const explicit=model.drafts.find(d=>d.id===key)
+    if((page==='edit'||page==='send')&&(extra.length||(!explicit&&(key!==undefined||page==='edit')))){
+      page='drafts'
+      history.replaceState(null,'','#drafts')
+      notice('此稿件链接已失效，请在稿件库重新选择')
+    }
+    current=explicit?.id||model.drafts[0]?.id||''
     version='weixin'
     document.title=names[page]+' · 拾讯 InkRelay'
     query=filter=topic='';lens='all'
@@ -488,7 +609,6 @@
     const archived=navigator.onLine&&isFirst&&cold.length?Promise.all([3,2,1].map(n=>InkFeeds.archive(n).catch(()=>({})))):null
     targets.forEach(s=>{loading.add(s.id);verified.delete(s.id);delete failed[s.id]})
     if(page==='home') {$('#toolbar [data-act=reload]').classList.add('spinning');render()}
-    const hits=[]
     let frame=0
     await Promise.all(targets.map(async s=>{
       try {
@@ -499,8 +619,6 @@
         if(old&&Date.parse(data.updatedAt)<Date.parse(old.updatedAt)) throw Error('上游数据早于本地记录')
         boards[s.id]=InkTrend.next(old,data)
         verified.add(s.id)
-        if(old&&Date.parse(data.updatedAt)>Date.parse(old.updatedAt))
-          for(const a of boards[s.id].items) if(a.isNew&&inTopic(a)&&!matches(a.title,prefs().muted)&&!prefs().hidden.includes(s.id))hits.push(a.title)
       } catch (err) {failed[s.id]=err.name==='AbortError'?'加载超时，请稍后刷新。':err.message==='Failed to fetch'?'暂时连不上数据源，请检查网络。':err.message}
       finally{
         loading.delete(s.id)
@@ -524,7 +642,8 @@
     cancelAnimationFrame(frame)
     if(page==='home') $('#toolbar [data-act=reload]').classList.remove('spinning')
     updateBoards()
-    if(hits.length) notice(`新增 ${hits.length} 条关注热点 · ${hits[0]}`)
+    const added=inbox?.ingest(all().filter(v=>!v.stale),model.topics)||0
+    if(added)notice(`收件箱新增 ${added} 条关注热点`)
     else if(!isFirst) notice(targets.some(s=>failed[s.id])?'部分热榜未更新，请查看来源状态':'热榜检查完成')
     isFirst=false
     if(refreshQueued){refreshQueued=false;refresh()}
@@ -535,16 +654,20 @@
       <div class="content">${contents}</div>${actions?`<div class="actions modal-foot">${actions}</div>`:''}`
     if(!modal.open) modal.showModal()
     modal.scrollTop=0
-    if(!modal.querySelector('#sourceOrder'))modal.querySelector('input:not([type=checkbox]),textarea')?.focus()
+    if(!modal.querySelector('#sourceOrder,#refSearch'))modal.querySelector('input:not([type=checkbox]),textarea')?.focus()
   }
   function confirmBox(title,desc,ok,action,key='',danger=false) {
     openBox(title,`<p>${e(desc)}</p>`,btn('dismiss','取消')+btn(action,ok,'',danger?'danger':'primary',key))
   }
-  function addDraft(title='',body='',v=null){
+  function addDraft(title='',body='',v=null,references=null){
     if(model.drafts.length>=5000)throw Error('已达 5000 篇稿件，请备份并整理后再添加')
     const d={id:id(),at:Date.now(),source:v?subject(v):null,title,body,overrides:{},selected:['weixin','zhihu']}
+    if(references){d.source=null;d.references=references}
     model.drafts.unshift(d)
-    persist()
+    if(!persist()){
+      model.drafts.shift()
+      throw Error('新稿保存失败，请先备份并检查浏览器存储空间')
+    }
     go('edit/'+d.id)
   }
   function download(file,content,type='application/json') {
@@ -557,7 +680,7 @@
     if(unreadable) return openBox('本机数据无法读取','<p>已暂停自动保存，原有数据没有被替换。请先下载原数据留存，再选择可用的备份恢复。</p>',btn('restore','从备份恢复','upload')+btn('raw','下载原数据','download','primary'))
     openBox('数据与备份',`<p>${model.bookmarks.length} 个选题 · ${model.drafts.length} 篇稿件 · ${model.topics.length} 个关注分组</p>
       <p>内容只存在当前浏览器和网址。清理站点数据、使用隐私窗口、切换设备或改用离线版都可能看不到原数据。</p>
-      <p>备份包含稿件和关注词，请保管好文件。导入会替换当前数据并清除本机版本历史，操作前会请你确认。</p>${!storageOK?'<p class="warning">本地写入失败，请导出后刷新或换用其他浏览器。</p>':''}`,
+      <p>备份包含稿件和关注词，请保管好文件。导入会替换当前数据并清除本机版本历史与关注收件箱，操作前会请你确认。</p>${!storageOK?'<p class="warning">本地写入失败，请导出后刷新或换用其他浏览器。</p>':''}`,
       btn('restore','从备份恢复','upload')+btn('download','下载备份','download','primary'))
   }
   function topicBox(key){
@@ -567,8 +690,8 @@
     <p>任意一个词出现在热榜标题中，就会进入此组。每组最多 50 个词，每个词不超过 50 字。</p>`,(t?btn('deleteTopic','删除分组','trash','quiet',key):'')+btn('saveTopic','保存分组','check','primary',key))
   }
   function guide(){
-    openBox('使用指南',`<h3>01　发现选题</h3><p>每次打开都会检查公开热榜。点标题看排名走势和原始来源，点书签存入选题夹。上升榜与新上榜比较同一平台两份有效记录。跨平台同题为标题相似度匹配，请核对原文。左侧分组可以编辑，点击「我的关注」查看全部命中。自动刷新只在页面打开时运行，后台标签可能延迟。</p>
-    <h3>02　从选题到文章</h3><p>在选题夹添加备注、开始写稿，或在稿件库导入 .md / .txt。原文链接仅作参考，不会自动放入稿件。</p>
+    openBox('使用指南',`<h3>01　发现选题</h3><p>每次打开都会检查公开热榜。点标题看排名走势和原始来源，点书签存入选题夹。上升榜与新上榜比较同一平台两份有效记录。跨平台同题为标题相似度匹配，请核对原文。左侧分组可以编辑，点击「我的关注」查看全部命中。点击「关注收件箱」查看最近 7 天的匹配记录。自动刷新只在页面打开时运行，后台标签可能延迟。</p>
+    <h3>02　从选题到文章</h3><p>在选题夹添加备注，可点「合并写稿」组合多条参考，或在稿件库导入 .md / .txt。原文链接仅作参考，不会自动放入稿件。</p>
     <h3>03　分发自己的作品</h3><p>在「多平台分发」分别调整标题和正文，再复制到各创作后台。桌面浏览器安装 ${anchor('https://github.com/wechatsync/Wechatsync','Wechatsync 扩展')} 后，可在登录账号、核对身份后向公众号和知乎发送文字草稿。发布前请自行核查、补齐图片和封面。</p>
     <h3>04　保管本机数据</h3><p>使用可信的个人浏览器，定期下载备份。稿件没有云端副本。${anchor('https://github.com/crytomato529/inkrelay','查看代码与使用说明')}</p>`,btn('sources','数据来源')+btn('backup','数据与备份','database','primary'))
   }
@@ -594,6 +717,15 @@
     return pkg
   }
   let pending=null,restore=null,connectSession=0
+  function readAccounts(api){
+    return new Promise(resolve=>{
+      const timeout=setTimeout(()=>resolve([]),25000)
+      try {api.getAccounts(a=>{
+        clearTimeout(timeout)
+        resolve(Array.isArray(a)?a.filter(v=>v&&typeof v.type==='string').map(v=>({...v})):[])
+      })} catch {clearTimeout(timeout);resolve([])}
+    })
+  }
   async function connect(d){
     const pkg=bundleOf(d,true)
     const api=window.$syncer
@@ -603,11 +735,10 @@
     }
     const session=++connectSession
     openBox('正在检查登录状态','<p>等待浏览器扩展返回已登录账号，尚未提交稿件。</p>',btn('dismiss','取消'))
-    const accounts=await new Promise(resolve=>{
-      const timeout=setTimeout(()=>resolve([]),25000)
-      try { api.getAccounts(a=>{clearTimeout(timeout);resolve(Array.isArray(a)?a:[])}) } catch {clearTimeout(timeout);resolve([])}
-    })
+    const accounts=await readAccounts(api)
     if(!modal.open||session!==connectSession) return
+    if(pkg.targets.some(t=>accounts.filter(a=>a.type===t.id).length>1))
+      return openBox('发现同平台多个账号','<p>扩展没有明确唯一的接收账号，请在目标平台确认只登录所需账号后重试。本次未提交。</p>',btn('dismiss','返回'))
     const jobs=pkg.targets.map(t=>({t,account:accounts.find(a=>a.type===t.id)}))
     const missing=jobs.filter(j=>!j.account)
     if(missing.length) return openBox('需要登录目标平台',`<p>未检测到 ${missing.map(j=>dest(j.t.id).name).join('、')} 的登录状态。请在同一浏览器登录后重试。本次未提交。</p>`,btn('dismiss','知道了'))
@@ -621,13 +752,19 @@
     if(repeat.length&&!$('#repeatOK')?.checked)throw Error('请先核实草稿箱，勾选确认后再发送')
     pending=null
     busy=true
-    const labels={waiting:'等待',running:'发送中',done:'扩展报告已保存',failed:'扩展报告失败',unknown:'结果未知',skip:'未提交'}
+    const labels={waiting:'等待',checking:'正在核对账号',changed:'账号已变化或无法验证，未提交',running:'发送中',done:'扩展报告已保存',failed:'扩展报告失败',unknown:'结果未知',skip:'未提交'}
     function update(){
       openBox(busy?'正在存草稿':'草稿同步结果',jobs.map(j=>`<p>${dest(j.t.id).name} · ${labels[j.state||'waiting']}</p>`).join('')+`<p>${busy?'请勿关闭或刷新页面。':'请打开平台后台核对。遇到失败或结果未知，请勿直接重发。'}</p>`,busy?'':btn('dismiss','完成'))
       modal.querySelector('[data-act=dismiss]').disabled=busy
     }
     try {
       for(const job of jobs) {
+        job.state='checking';update()
+        const live=await readAccounts(api)
+        if(window.$syncer!==api||jobs.some(j=>!InkCore.confirmAccount(live,j.account))){
+          job.state='changed';break
+        }
+        if(page!=='send'||draft()!==d||blocked){job.state='skip';break}
         job.state='running';update()
         InkDesk.mark(d,job.t.id,'unknown')
         if(!persist()){job.state='skip';break}
@@ -648,6 +785,12 @@
     const story=()=>all().find(v=>codeFor(v)===key)
     const picked=()=>model.bookmarks.find(v=>v.url===key)
     switch(act) {
+      case 'inbox':showInbox();break
+      case 'combine':chooseRefs();break
+      case 'refs':chooseRefs(d);break
+      case 'attachRefs':attachRefs();break
+      case 'audit':audit(d);break
+      case 'jumpIssue':jumpIssue(d,key);break
       case 'platforms':platformSettings();break
       case 'resetBoards':platformSettings(true);break
       case 'upBoard':case 'downBoard':case 'firstBoard':orderBoards(act,key);break
@@ -706,7 +849,7 @@
         break
       }
       case 'copyRich':await copyRich(page==='edit'?d:d.overrides[version]||d);break
-      case 'zip':download('inkrelay-'+Date.now()+'.zip',InkExport.zip(bundleOf(d)),'application/zip');break
+      case 'zip':download('inkrelay-'+Date.now()+'.zip',InkExport.zip(bundleOf(d)),'application/zip');modal.close();break
       case 'selectAll':
         d.selected=d.selected.length===destinations.length?[]:destinations.map(p=>p.id)
         persist();render();break
@@ -730,7 +873,7 @@
         if(restoreBase!==localStorage.getItem(storageKey)) throw Error('其他窗口刚刚修改了数据，已取消恢复。请备份后重试。')
         try {localStorage.setItem(storageKey,JSON.stringify(restore))} catch {throw Error('无法写入本地存储，未导入数据')}
         lastSaved=JSON.stringify(restore)
-        revisions.clear();model=restore;restore=null;storageOK=true;blocked=false;unreadable=false
+        revisions.clear();inbox?.clear();model=restore;restore=null;storageOK=true;blocked=false;unreadable=false
         schedule();go('home');notice('备份已恢复');break
       case 'reload':await refresh();break
       case 'one':await refresh(key);break
@@ -760,7 +903,9 @@
         if(key) Object.assign(model.topics.find(t=>t.id===key),{name,words})
         else if(model.topics.length>=100) throw Error('最多可保存 100 个分组')
         else model.topics.push({name,words,id:id()})
-        persist();modal.close();sidebar();if(page==='home')render();notice('已保存关注分组');break
+        if(!persist())throw Error('关注分组未写入本机，请先备份')
+        inbox?.ingest(all().filter(v=>!v.stale),model.topics)
+        modal.close();sidebar();if(page==='home')render();notice('已保存关注分组');break
       }
       case 'star':{
         const v=story()
@@ -820,6 +965,7 @@
   })
   document.addEventListener('input',ev=>{
     const el=ev.target
+    if(el.id==='refSearch'){filterRefs();return}
     if(el.id==='search'){query=el.value.trim();render();return}
     if(!['title','body'].includes(el.id))return
     const d=draft()
@@ -840,6 +986,11 @@
   })
   document.addEventListener('change',async ev=>{
     const el=ev.target
+    if(el.dataset.ref!==undefined&&refState){
+      const v=refState.rows[Number(el.dataset.ref)]
+      if(el.checked)refState.selected.add(v.url);else refState.selected.delete(v.url)
+      updateCount();return
+    }
     if(el.id==='source'){filter=el.value;render()}
     if(el.id==='chooseDraft') go('send/'+el.value)
     if(el.dataset.target){draft().selected=$$('[data-target]:checked').map(n=>n.dataset.target);persist();$('[data-act=selectAll]').textContent=draft().selected.length===destinations.length?'清空选择':'全选'}
@@ -852,7 +1003,7 @@
       if(el.id==='restore'){
         restore=backup(JSON.parse(data),sources)
         restoreBase=localStorage.getItem(storageKey)
-        confirmBox('确认替换本机内容',`备份中有 ${restore.drafts.length} 篇稿件和 ${restore.bookmarks.length} 个选题。当前数据将被替换并清空版本历史，请确认已经备份。`,'替换并恢复','restoreNow','',true)
+        confirmBox('确认替换本机内容',`备份中有 ${restore.drafts.length} 篇稿件和 ${restore.bookmarks.length} 个选题。当前数据将被替换并清空版本历史和收件箱，请确认已经备份。`,'替换并恢复','restoreNow','',true)
       } else {
         const heading=data.match(/^#\s+([^\r\n]+)\r?\n/)
         const body=data.slice(heading?.[0].length||0).trim()
